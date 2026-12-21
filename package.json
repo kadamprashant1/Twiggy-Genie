@@ -1,0 +1,30 @@
+{
+  "name": "twiggy-genie",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Twiggy Genie — Commerce API, MCP server and AI ordering agent",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "data:generate": "node scripts/generate-placeholder-data.mjs",
+    "db:generate": "prisma generate --config packages/db/prisma.config.ts",
+    "db:migrate": "prisma migrate dev --config packages/db/prisma.config.ts",
+    "db:deploy": "prisma migrate deploy --config packages/db/prisma.config.ts",
+    "db:seed": "npm run seed -w @twiggy/db",
+    "dev:api": "npm run dev -w @twiggy/api",
+    "build": "npm run build -w @twiggy/api",
+    "start": "npm run start -w @twiggy/api",
+    "smoke": "node scripts/smoke-test.mjs",
+    "smoke:mcp": "node scripts/mcp-smoke-test.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "allowScripts": {
+    "prisma@7.10.1": true,
+    "@prisma/engines@7.10.1": true,
+    "esbuild@0.28.2": true
+  }
+}

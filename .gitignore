@@ -1,0 +1,61 @@
+# ---- Dependencies ----
+node_modules/
+.pnp/
+.pnp.js
+
+# ---- Build output ----
+dist/
+build/
+.next/
+out/
+.turbo/
+.vercel/
+
+# ---- Env files (never commit secrets) ----
+.env
+.env.*
+!.env.example
+
+# ---- Logs ----
+*.log
+logs/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ---- Tests & coverage ----
+coverage/
+.nyc_output/
+
+# ---- Caches & temp ----
+.cache/
+.eslintcache
+*.tsbuildinfo
+.tmp/
+temp/
+
+# ---- Local databases / dumps ----
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+pgdata/
+
+# ---- IDE / editors ----
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+
+# ---- Claude / local agent overrides (repo-level .mcp.json and .cursor/mcp.json stay tracked) ----
+.claude/settings.local.json
+*.local
+
+# ---- OS ----
+.DS_Store
+Thumbs.db
+desktop.ini

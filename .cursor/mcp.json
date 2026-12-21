@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "twiggy": {
+      "url": "http://localhost:3001/mcp",
+      "headers": {
+        "Authorization": "Bearer ${env:TWIGGY_TOKEN}"
+      }
+    }
+  }
+}

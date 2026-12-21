@@ -1,0 +1,26 @@
+{
+  "name": "@twiggy/db",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Prisma schema, migrations and seed script for Twiggy Genie",
+  "scripts": {
+    "generate": "prisma generate --config prisma.config.ts",
+    "migrate": "prisma migrate dev --config prisma.config.ts",
+    "deploy": "prisma migrate deploy --config prisma.config.ts",
+    "seed": "tsx src/seed.ts"
+  },
+  "dependencies": {
+    "@prisma/client": "7.10.1"
+  },
+  "devDependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@types/node": "^26.0.0",
+    "@types/pg": "^8.15.0",
+    "dotenv": "^17.0.0",
+    "pg": "^8.16.0",
+    "prisma": "7.10.1",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2"
+  }
+}

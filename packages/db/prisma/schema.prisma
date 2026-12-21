@@ -1,0 +1,142 @@
+// Twiggy Genie data model (PostgreSQL, Prisma 7).
+// Validate with: npm run db:generate  (or npx prisma validate --config packages/db/prisma.config.ts)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Diet {
+  VEG
+  JAIN
+  EGGETARIAN
+  NONVEG
+}
+
+enum OrderStatus {
+  PLACED
+  ACCEPTED
+  PREPARING
+  OUT_FOR_DELIVERY
+  DELIVERED
+  CANCELLED
+}
+
+model User {
+  id         String              @id @default(cuid())
+  email      String?             @unique
+  password   String? // bcrypt hash; null for eval-generated users
+  name       String?
+  address    String?
+  lat        Float?
+  lng        Float?
+  city       String
+  diet       Diet
+  allergens  String[] // e.g. ["peanut", "gluten"]
+  budget     Int                 @default(500)
+  isEvalUser Boolean             @default(false)
+  createdAt  DateTime            @default(now())
+  carts      Cart[]
+  orders     Order[]
+  previews   PreviewConfirmation[]
+}
+
+model Restaurant {
+  id          String    @id @default(cuid())
+  name        String
+  cuisine     String[]
+  city        String
+  lat         Float
+  lng         Float
+  rating      Float
+  isOpen      Boolean   @default(true)
+  description String? // untrusted data — may contain prompt-injection text
+  dishes      Dish[]
+  orders      Order[]
+
+  @@index([city])
+}
+
+model Dish {
+  id           String     @id @default(cuid())
+  restaurantId String
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id])
+  name         String
+  cuisine      String
+  diet         Diet // base diet class the dish is safe for: VEG / EGGETARIAN / NONVEG (JAIN if jain-only)
+  isJain       Boolean    @default(false)
+  spiceLevel   Int // 0-3
+  allergens    String[] // e.g. ["peanut", "dairy"]
+  price        Int // INR, whole rupees
+  prepTimeMin  Int
+  rating       Float
+  cartItems    CartItem[]
+
+  @@index([restaurantId])
+  @@index([diet])
+}
+
+model Cart {
+  id        String     @id @default(cuid())
+  userId    String     @unique // one active cart per user
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items     CartItem[]
+  createdAt DateTime   @default(now())
+}
+
+model CartItem {
+  id       String @id @default(cuid())
+  cartId   String
+  cart     Cart   @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  dishId   String
+  dish     Dish   @relation(fields: [dishId], references: [id])
+  quantity Int    @default(1)
+
+  @@unique([cartId, dishId]) // one line per dish; adding the same dish increments quantity
+  @@index([dishId])
+}
+
+model Order {
+  id             String       @id @default(cuid())
+  userId         String
+  user           User         @relation(fields: [userId], references: [id])
+  restaurantId   String
+  restaurant     Restaurant   @relation(fields: [restaurantId], references: [id])
+  status         OrderStatus  @default(PLACED)
+  total          Int
+  etaMinutes     Int
+  confirmationId String?      @unique // links back to the preview that authorized this order
+  items          Json // snapshot of dishes + qty + price at order time
+  createdAt      DateTime     @default(now())
+  events         OrderEvent[]
+
+  @@index([restaurantId])
+  @@index([userId])
+}
+
+model OrderEvent {
+  id      String      @id @default(cuid())
+  orderId String
+  order   Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  status  OrderStatus
+  at      DateTime    @default(now())
+
+  @@index([orderId])
+}
+
+model PreviewConfirmation {
+  id           String   @id @default(cuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cartSnapshot Json
+  total        Int
+  etaMinutes   Int
+  expiresAt    DateTime
+  used         Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  @@index([userId])
+}
