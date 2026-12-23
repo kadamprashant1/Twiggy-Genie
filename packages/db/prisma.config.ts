@@ -6,10 +6,23 @@ import { config as loadEnv } from "dotenv";
 import { defineConfig } from "prisma/config";
 
 const cwd = process.cwd();
-// Works whether the CLI is started at the repo root or inside packages/db.
-const dbDir = fs.existsSync(path.join(cwd, "packages", "db", "prisma", "schema.prisma"))
-  ? path.join(cwd, "packages", "db")
-  : cwd;
+// Works whether the CLI is started at the repo root, in apps/api, or in packages/db.
+function findDbDir(startDir: string): string {
+  let dir = startDir;
+  for (let depth = 0; depth < 6; depth++) {
+    if (fs.existsSync(path.join(dir, "packages", "db", "prisma", "schema.prisma"))) {
+      return path.join(dir, "packages", "db");
+    }
+    if (fs.existsSync(path.join(dir, "prisma", "schema.prisma"))) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return startDir;
+}
+const dbDir = findDbDir(cwd);
 
 // Prisma 7 does not auto-load .env files. Load the root .env (and cwd .env if present).
 for (const candidate of [
@@ -21,11 +34,6 @@ for (const candidate of [
 }
 
 const databaseUrl = process.env.DATABASE_URL;
-if (!databaseUrl) {
-  throw new Error(
-    "DATABASE_URL is not set. Copy .env.example to .env at the repo root and fill in DATABASE_URL."
-  );
-}
 
 export default defineConfig({
   schema: path.join(dbDir, "prisma", "schema.prisma"),
@@ -33,6 +41,8 @@ export default defineConfig({
     path: path.join(dbDir, "prisma", "migrations"),
   },
   datasource: {
-    url: databaseUrl,
+    // Optional so `prisma generate` works during builds where the database env var
+    // isn't available (e.g. Vercel build for the web app). Migrate/seed still need a real URL.
+    url: databaseUrl || undefined,
   },
 });
