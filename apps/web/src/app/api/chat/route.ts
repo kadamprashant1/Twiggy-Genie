@@ -50,6 +50,19 @@ export async function POST(req: Request) {
 
     return result.toUIMessageStreamResponse({
       originalMessages: messages,
+      // Expose token usage to clients (used by evals/run.ts for cost tracking).
+      messageMetadata: ({ part }) =>
+        part.type === "finish"
+          ? {
+              usage: {
+                inputTokens: part.totalUsage.inputTokens ?? 0,
+                outputTokens: part.totalUsage.outputTokens ?? 0,
+                totalTokens:
+                  part.totalUsage.totalTokens ??
+                  (part.totalUsage.inputTokens ?? 0) + (part.totalUsage.outputTokens ?? 0),
+              },
+            }
+          : undefined,
     });
   } catch (error) {
     await mcpClient.close();

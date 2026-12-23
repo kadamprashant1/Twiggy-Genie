@@ -18,7 +18,9 @@
     "build": "npm run build -w @twiggy/api",
     "start": "npm run start -w @twiggy/api",
     "smoke": "node scripts/smoke-test.mjs",
-    "smoke:mcp": "node scripts/mcp-smoke-test.mjs"
+    "smoke:mcp": "node scripts/mcp-smoke-test.mjs",
+    "eval": "tsx evals/run.ts",
+    "eval:checks": "tsx evals/checks.test.ts"
   },
   "engines": {
     "node": ">=22"
