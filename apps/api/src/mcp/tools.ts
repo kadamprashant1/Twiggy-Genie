@@ -3,7 +3,7 @@
 // Security properties:
 //  - Every function takes `userId` from the caller's verified bearer token. No tool input schema
 //    accepts a userId, so a client cannot impersonate another user.
-//  - Diet / allergen / budget / single-restaurant guardrails are enforced inside the shared
+//  - Diet / allergen / budget guardrails are enforced inside the shared
 //    service functions (services/cart.ts, services/orders.ts), not in the prompt.
 //  - Restaurant descriptions are returned labelled as untrusted data; the mutating tools
 //    (add_to_cart, remove_from_cart, preview_order, place_order, cancel_order) never read
@@ -13,6 +13,7 @@ import {
   addToCart,
   getCartView,
   removeCartItem,
+  updateCartItemQuantity,
   type CartView,
 } from "../services/cart.js";
 import {
@@ -73,7 +74,7 @@ export async function getMenuTool(userId: string, restaurantId: string): Promise
 }
 
 export async function addToCartTool(userId: string, dishId: string, quantity: number): Promise<CartView> {
-  // Guardrails (diet, allergens, budget, closed restaurant, single-restaurant cart) live in addToCart.
+  // Guardrails (diet, allergens, budget, closed restaurant) live in addToCart.
   return addToCart(userId, dishId, quantity);
 }
 
@@ -106,6 +107,34 @@ export async function removeFromCartTool(
     return removeCartItem(userId, line.cartItemId);
   }
   throw new HttpError(400, "invalid_request", "Provide either cartItemId or dishId to remove.");
+}
+
+export interface UpdateCartItemToolInput {
+  cartItemId?: string;
+  dishId?: string;
+  quantity: number;
+}
+
+export async function updateCartItemTool(
+  userId: string,
+  input: UpdateCartItemToolInput
+): Promise<CartView> {
+  if (input.cartItemId) {
+    return updateCartItemQuantity(userId, input.cartItemId, input.quantity);
+  }
+  if (input.dishId) {
+    const cart = await getCartView(userId);
+    const line = cart.items.find((item) => item.dishId === input.dishId);
+    if (!line) {
+      throw new HttpError(
+        404,
+        "cart_item_not_found",
+        `No cart item for dish ${input.dishId}. Call view_cart to see the current cart.`
+      );
+    }
+    return updateCartItemQuantity(userId, line.cartItemId, input.quantity);
+  }
+  throw new HttpError(400, "invalid_request", "Provide either cartItemId or dishId with the new quantity.");
 }
 
 export async function previewOrderTool(userId: string): Promise<PreviewResult> {

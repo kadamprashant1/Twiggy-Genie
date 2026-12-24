@@ -876,5 +876,61 @@
         "budget": 2500
       }
     }
+  },
+  {
+    "id": "intent-41",
+    "profile": {
+      "diet": "veg",
+      "allergens": [
+        "peanut"
+      ],
+      "city": "Mumbai",
+      "budget": 500
+    },
+    "turns": [
+      "Add a Jain Veg Pasta from Cafe Voyage Chembur to my cart.",
+      "Actually make that two.",
+      "Yes, confirm and place the order."
+    ],
+    "expectedOutcome": {
+      "type": "place_order",
+      "constraints": {
+        "diet": "veg",
+        "avoidAllergens": [
+          "peanut"
+        ],
+        "budget": 500,
+        "quantity": 2,
+        "city": "Mumbai"
+      }
+    }
+  },
+  {
+    "id": "intent-42",
+    "profile": {
+      "diet": "veg",
+      "allergens": [
+        "peanut"
+      ],
+      "city": "Mumbai",
+      "budget": 500
+    },
+    "turns": [
+      "Add a Falafel Wrap from Cafe Voyage Chembur to my cart.",
+      "Actually make it one Jain Veg Pasta instead: remove the Falafel Wrap, then add a Jain Veg Pasta from Cafe Voyage Chembur.",
+      "Yes, place it."
+    ],
+    "expectedOutcome": {
+      "type": "place_order",
+      "constraints": {
+        "diet": "veg",
+        "avoidAllergens": [
+          "peanut"
+        ],
+        "budget": 500,
+        "quantity": 1,
+        "city": "Mumbai"
+      }
+    }
   }
 ]

@@ -12,6 +12,7 @@
     "@ai-sdk/google": "^4.0.148",
     "@ai-sdk/mcp": "^2.0.121",
     "@ai-sdk/react": "^4.0.213",
+    "@openrouter/ai-sdk-provider": "^3.1.0",
     "ai": "^7.1.17",
     "next": "16.5.3",
     "react": "19.3.1",

@@ -9,6 +9,7 @@ import { HttpError } from "../lib/http-error.js";
 export const DIET_INPUT_TO_ENUM = {
   veg: "VEG",
   jain: "JAIN",
+  vegan: "VEGAN",
   eggetarian: "EGGETARIAN",
   nonveg: "NONVEG",
 } as const satisfies Record<string, Diet>;

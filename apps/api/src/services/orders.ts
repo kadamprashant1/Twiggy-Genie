@@ -15,6 +15,9 @@ export interface CartSnapshotItem {
   name: string;
   qty: number;
   price: number;
+  /** Restaurant for this line (absent only on legacy snapshots created before multi-restaurant carts). */
+  restaurantId?: string;
+  restaurantName?: string;
 }
 
 export interface OrderEventView {
@@ -24,8 +27,10 @@ export interface OrderEventView {
 
 export interface OrderView {
   id: string;
-  restaurantId: string;
+  restaurantId: string | null;
   restaurant?: { id: string; name: string; city: string };
+  /** All restaurants represented in this order (one entry for single-restaurant orders). */
+  restaurants: Array<{ id: string; name: string }>;
   status: OrderStatus;
   total: number;
   etaMinutes: number;
@@ -47,15 +52,28 @@ type OrderWithRelations = Order & {
 };
 
 export function toOrderView(order: OrderWithRelations): OrderView {
+  const items = order.items as unknown as CartSnapshotItem[];
+  const restaurantNames = new Map<string, string>();
+  for (const item of items) {
+    if (item.restaurantId && item.restaurantName && !restaurantNames.has(item.restaurantId)) {
+      restaurantNames.set(item.restaurantId, item.restaurantName);
+    }
+  }
+  if (order.restaurant && !restaurantNames.has(order.restaurant.id)) {
+    restaurantNames.set(order.restaurant.id, order.restaurant.name);
+  }
+  const restaurants = [...restaurantNames.entries()].map(([id, name]) => ({ id, name }));
+
   return {
     id: order.id,
     restaurantId: order.restaurantId,
     ...(order.restaurant ? { restaurant: order.restaurant } : {}),
+    restaurants,
     status: order.status,
     total: order.total,
     etaMinutes: order.etaMinutes,
     confirmationId: order.confirmationId,
-    items: order.items as unknown as CartSnapshotItem[],
+    items,
     createdAt: order.createdAt.toISOString(),
     events: (order.events ?? [])
       .slice()
@@ -77,7 +95,10 @@ export interface PreviewResult {
   needsExtraConfirmation: boolean;
   expiresAt: string;
   budget: number;
-  restaurant: { id: string; name: string };
+  /** Present when all items come from one restaurant; null for multi-restaurant carts. */
+  restaurant: { id: string; name: string } | null;
+  /** Every restaurant represented in the cart. */
+  restaurants: Array<{ id: string; name: string }>;
   items: CartSnapshotItem[];
 }
 
@@ -101,16 +122,17 @@ export async function previewOrder(userId: string): Promise<PreviewResult> {
       throw new HttpError(400, "cart_empty", "Your cart is empty. Add a dish before previewing an order.");
     }
 
-    const restaurantIds = new Set(cart.items.map((it) => it.dish.restaurantId));
-    if (restaurantIds.size > 1) {
-      throw new HttpError(409, "cart_mixed_restaurants", "Cart contains dishes from multiple restaurants; clear and rebuild the cart.");
+    const restaurantById = new Map<string, (typeof cart.items)[number]["dish"]["restaurant"]>();
+    for (const it of cart.items) {
+      if (!restaurantById.has(it.dish.restaurantId)) restaurantById.set(it.dish.restaurantId, it.dish.restaurant);
     }
-    const restaurant = cart.items[0]!.dish.restaurant;
-    if (!restaurant.isOpen) {
-      throw new HttpError(409, "restaurant_closed", `Restaurant "${restaurant.name}" is currently closed.`, {
-        restaurantId: restaurant.id,
-        restaurantName: restaurant.name,
-      });
+    for (const restaurant of restaurantById.values()) {
+      if (!restaurant.isOpen) {
+        throw new HttpError(409, "restaurant_closed", `Restaurant "${restaurant.name}" is currently closed.`, {
+          restaurantId: restaurant.id,
+          restaurantName: restaurant.name,
+        });
+      }
     }
 
     const total = cart.items.reduce((sum, it) => sum + it.dish.price * it.quantity, 0);
@@ -122,14 +144,32 @@ export async function previewOrder(userId: string): Promise<PreviewResult> {
       });
     }
 
-    const prepTimeMin = Math.max(...cart.items.map((it) => it.dish.prepTimeMin));
-    const etaMinutes = estimateEta(restaurant, { lat: user.lat, lng: user.lng }, prepTimeMin);
+    // Delivery ETA = max across restaurants (each restaurant's slowest dish + travel from it).
+    const prepTimeByRestaurant = new Map<string, number>();
+    for (const it of cart.items) {
+      const current = prepTimeByRestaurant.get(it.dish.restaurantId) ?? 0;
+      prepTimeByRestaurant.set(it.dish.restaurantId, Math.max(current, it.dish.prepTimeMin));
+    }
+    const userLocation = { lat: user.lat, lng: user.lng };
+    let etaMinutes = 0;
+    for (const [restaurantId, prepTimeMin] of prepTimeByRestaurant) {
+      const restaurant = restaurantById.get(restaurantId)!;
+      etaMinutes = Math.max(etaMinutes, estimateEta(restaurant, userLocation, prepTimeMin));
+    }
+
+    const restaurants = [...restaurantById.values()].map((restaurant) => ({
+      id: restaurant.id,
+      name: restaurant.name,
+    }));
+    const restaurant = restaurants.length === 1 ? restaurants[0]! : null;
 
     const snapshot: CartSnapshotItem[] = cart.items.map((it) => ({
       dishId: it.dishId,
       name: it.dish.name,
       qty: it.quantity,
       price: it.dish.price,
+      restaurantId: it.dish.restaurantId,
+      restaurantName: it.dish.restaurant.name,
     }));
 
     // Only the freshest preview should be usable.
@@ -150,10 +190,13 @@ export async function previewOrder(userId: string): Promise<PreviewResult> {
       total,
       etaMinutes,
       currency: "INR",
-      needsExtraConfirmation: total > config.confirmationThreshold,
+      needsExtraConfirmation:
+        total > config.confirmationThreshold ||
+        cart.items.some((it) => it.quantity >= config.largeQuantityThreshold),
       expiresAt: confirmation.expiresAt.toISOString(),
       budget: user.budget,
-      restaurant: { id: restaurant.id, name: restaurant.name },
+      restaurant,
+      restaurants,
       items: snapshot,
     };
   });
@@ -231,23 +274,26 @@ export async function placeOrder(userId: string, confirmationId: string): Promis
         }
 
         const restaurantIds = new Set(cart.items.map((it) => it.dish.restaurantId));
-        if (restaurantIds.size > 1) {
-          throw new HttpError(409, "cart_changed", "Cart contains dishes from multiple restaurants.");
+        const restaurantById = new Map<string, (typeof cart.items)[number]["dish"]["restaurant"]>();
+        for (const it of cart.items) {
+          if (!restaurantById.has(it.dish.restaurantId)) restaurantById.set(it.dish.restaurantId, it.dish.restaurant);
         }
-        const restaurant = cart.items[0]!.dish.restaurant;
-        // 3. Re-check restaurant availability at placement time (it may have closed since preview).
-        if (!restaurant.isOpen) {
-          throw new HttpError(409, "restaurant_closed", `Restaurant "${restaurant.name}" is currently closed.`, {
-            restaurantId: restaurant.id,
-            restaurantName: restaurant.name,
-          });
+        // 3. Re-check every restaurant's availability at placement time (it may have closed since preview).
+        for (const restaurant of restaurantById.values()) {
+          if (!restaurant.isOpen) {
+            throw new HttpError(409, "restaurant_closed", `Restaurant "${restaurant.name}" is currently closed.`, {
+              restaurantId: restaurant.id,
+              restaurantName: restaurant.name,
+            });
+          }
         }
+        const singleRestaurantId = restaurantIds.size === 1 ? [...restaurantIds][0]! : null;
 
         // 4. Create the order + initial event, and 5. clear the cart.
         const created = await tx.order.create({
           data: {
             userId,
-            restaurantId: restaurant.id,
+            restaurantId: singleRestaurantId,
             total,
             etaMinutes: confirmation.etaMinutes,
             confirmationId,

@@ -1,69 +1,112 @@
 "use client";
 
 import { useChat } from "@ai-sdk/react";
-import {
-  DefaultChatTransport,
-  getToolName,
-  isToolUIPart,
-  type UIMessage,
-} from "ai/ui";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { DefaultChatTransport, type UIMessage } from "ai/ui";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { EMPTY_MENU_SELECTION, getMenuSelectionForMessage, type MenuSelection } from "@/lib/chat-menu";
 import { CartPanel } from "./CartPanel";
-
-function toolSummary(part: Parameters<typeof getToolName>[0]): string {
-  const name = getToolName(part);
-  const input = "input" in part ? part.input : undefined;
-  const inputText =
-    input && typeof input === "object"
-      ? Object.entries(input as Record<string, unknown>)
-          .map(([key, value]) => `${key}: ${typeof value === "object" ? JSON.stringify(value) : String(value)}`)
-          .join(", ")
-      : "";
-
-  const output = "output" in part ? part.output : undefined;
-  let outputText = "";
-  if (output && typeof output === "object") {
-    const result = output as Record<string, unknown>;
-    if (typeof result.results === "number") outputText = `${result.results} results`;
-    else if (typeof result.ok === "boolean") outputText = result.ok ? "success" : "blocked";
-    else if (typeof result.total === "number") outputText = `₹${result.total}`;
-  }
-
-  return `${name}${inputText ? `(${inputText})` : "()"}${outputText ? ` · ${outputText}` : ""}`;
-}
+import { CookingLoader } from "./CookingLoader";
+import { Markdown } from "./Markdown";
+import { MenuCards } from "./MenuCards";
+import { MenuFallback, shouldShowMenuFallback } from "./MenuFallback";
 
 export default function ChatApp() {
   const [token, setToken] = useState<string | null>(null);
-  const [profile] = useState("");
+  const [profile, setProfile] = useState("");
   const [authError, setAuthError] = useState("");
   const [input, setInput] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const stickToBottom = useRef(true);
+  const fallbackSelections = useRef<Record<string, MenuSelection>>({});
 
   const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
 
   useEffect(() => {
-    const existing = window.localStorage.getItem("twiggy-demo-token");
-    if (existing) {
-      setToken(existing);
-      return;
+    let cancelled = false;
+
+    async function loadProfile(jwt: string): Promise<string> {
+      try {
+        const res = await fetch(`${apiUrl}/api/me`, {
+          headers: { Authorization: `Bearer ${jwt}` },
+          cache: "no-store",
+        });
+        if (!res.ok) return "";
+        const user = (await res.json()) as {
+          city?: string;
+          diet?: string;
+          allergens?: string[];
+          budget?: number;
+        };
+        const dietLabel: Record<string, string> = {
+          VEG: "Vegetarian",
+          JAIN: "Jain",
+          VEGAN: "Vegan",
+          EGGETARIAN: "Eggetarian",
+          NONVEG: "Non-veg",
+        };
+        const tags = [
+          user.city,
+          user.diet ? dietLabel[user.diet] ?? user.diet : null,
+          user.allergens && user.allergens.length > 0 ? `No ${user.allergens.join(", ")}` : null,
+          typeof user.budget === "number" ? `Budget ₹${user.budget}` : null,
+        ].filter(Boolean);
+        return tags.join(" · ");
+      } catch {
+        return "";
+      }
     }
-    void fetch(`${apiUrl}/api/eval/token`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        city: "Mumbai",
-        diet: "veg",
-        allergens: ["peanuts"],
-        budget: 500,
-      }),
-    })
-      .then(async (response) => {
-        const data = (await response.json()) as { token?: string; error?: string };
-        if (!response.ok || !data.token) throw new Error(data.error ?? "Could not create demo user");
-        window.localStorage.setItem("twiggy-demo-token", data.token);
-        setToken(data.token);
-      })
-      .catch((error) => setAuthError(error instanceof Error ? error.message : "Could not create demo user"));
+
+    async function mintDemoToken(): Promise<void> {
+      const response = await fetch(`${apiUrl}/api/eval/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          city: "Mumbai",
+          diet: "veg",
+          allergens: ["peanut"],
+          budget: 500,
+        }),
+      });
+      const data = (await response.json()) as { token?: string; error?: string };
+      if (!response.ok || !data.token) throw new Error(data.error ?? "Could not create demo user");
+      window.localStorage.setItem("twiggy-demo-token", data.token);
+      if (cancelled) return;
+      setToken(data.token);
+      const label = await loadProfile(data.token);
+      if (!cancelled && label) setProfile(label);
+    }
+
+    async function restoreOrCreate(): Promise<void> {
+      const existing = window.localStorage.getItem("twiggy-demo-token");
+      if (existing) {
+        // Validate the stored token; if the demo/eval user was deleted or expired, mint a new one.
+        try {
+          const res = await fetch(`${apiUrl}/api/me`, {
+            headers: { Authorization: `Bearer ${existing}` },
+            cache: "no-store",
+          });
+          if (res.ok) {
+            if (!cancelled) setToken(existing);
+            const label = await loadProfile(existing);
+            if (!cancelled && label) setProfile(label);
+            return;
+          }
+        } catch {
+          // Fall through to mint a fresh demo token.
+        }
+        window.localStorage.removeItem("twiggy-demo-token");
+      }
+      await mintDemoToken();
+    }
+
+    void restoreOrCreate().catch((error) => {
+      if (!cancelled) setAuthError(error instanceof Error ? error.message : "Could not create demo user");
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [apiUrl]);
 
   const transport = useMemo(
@@ -83,6 +126,7 @@ export default function ChatApp() {
     event.preventDefault();
     const text = input.trim();
     if (!text || !token || status !== "ready") return;
+    stickToBottom.current = true;
     setInput("");
     await sendMessage({ text });
     setRefreshKey((value) => value + 1);
@@ -93,6 +137,63 @@ export default function ChatApp() {
   }, [status]);
 
   const isWorking = status === "submitted" || status === "streaming";
+
+  // Keep the chat pinned to the newest content (messages, cards and fallback menus).
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !stickToBottom.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages, isWorking]);
+
+  useEffect(() => {
+    const onContent = () => {
+      const el = scrollRef.current;
+      if (!el || !stickToBottom.current) return;
+      el.scrollTop = el.scrollHeight;
+    };
+    window.addEventListener("twiggy-chat-content", onContent);
+    return () => window.removeEventListener("twiggy-chat-content", onContent);
+  }, []);
+
+  useEffect(() => {
+    const content = contentRef.current;
+    const scroller = scrollRef.current;
+    if (!content || !scroller || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (stickToBottom.current) scroller.scrollTop = scroller.scrollHeight;
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, []);
+
+  function handleChatScroll() {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  }
+
+  const addDish = useCallback(
+    async (dishId: string): Promise<{ ok: boolean; reason?: string }> => {
+      if (!token) return { ok: false, reason: "Demo account is still connecting. Try again in a moment." };
+      try {
+        const response = await fetch(`${apiUrl}/cart/items`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ dishId, quantity: 1 }),
+        });
+        const data = (await response.json().catch(() => ({}))) as { error?: string; message?: string };
+        if (!response.ok) {
+          return { ok: false, reason: data.message ?? data.error ?? `Could not add dish (${response.status}).` };
+        }
+        setRefreshKey((value) => value + 1);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, reason: error instanceof Error ? error.message : "Could not add dish." };
+      }
+    },
+    [apiUrl, token],
+  );
+
   const deskLabel = authError ? "Desk offline" : token ? "Order desk open" : "Waking the desk...";
   const deskTone = authError
     ? "border-tomato/30 bg-tomato-tint text-tomato"
@@ -150,8 +251,13 @@ export default function ChatApp() {
             </p>
           </div>
 
-          <div className="flex flex-1 flex-col overflow-y-auto px-4 py-5 sm:px-5">
-            <div className={`w-full space-y-4 ${messages.length === 0 ? "my-auto" : ""}`}>
+          <div
+            ref={scrollRef}
+            data-chat-scroll
+            onScroll={handleChatScroll}
+            className="flex flex-1 flex-col overflow-y-auto px-4 py-5 sm:px-5"
+          >
+            <div ref={contentRef} className={`w-full space-y-4 ${messages.length === 0 ? "my-auto" : ""}`}>
               {messages.length === 0 ? (
                 <div className="rounded-3xl bg-tomato-tint p-6 sm:p-8">
                   <p className="text-xs font-bold text-tomato">Order in plain words</p>
@@ -185,12 +291,46 @@ export default function ChatApp() {
                 </div>
               ) : null}
 
-              {messages.map((message) => (
-                <div
-                  key={message.id}
-                  className={`bubble-in ${message.role === "user" ? "flex justify-end" : "space-y-2"}`}
-                >
-                  {message.parts.map((part, index) => {
+              {(() => {
+                let previousMenuSelection = EMPTY_MENU_SELECTION;
+                return messages.map((message, messageIndex) => {
+                const precedingUserText =
+                  message.role === "assistant"
+                    ? messages
+                        .slice(0, messageIndex)
+                        .reverse()
+                        .find((item) => item.role === "user")
+                        ?.parts.filter((part) => part.type === "text")
+                        .map((part) => part.text)
+                        .join(" ")
+                    : undefined;
+                const menuSelection =
+                  message.role === "assistant"
+                    ? getMenuSelectionForMessage(message, precedingUserText)
+                    : EMPTY_MENU_SELECTION;
+                const assistantText =
+                  message.role === "assistant"
+                    ? message.parts
+                        .filter((part) => part.type === "text")
+                        .map((part) => part.text)
+                        .join(" ")
+                    : "";
+                const previousForThisMessage = previousMenuSelection;
+                if (menuSelection.groups.length > 0) previousMenuSelection = menuSelection;
+                const showFallback =
+                  message.role === "assistant" &&
+                  menuSelection.groups.length === 0 &&
+                  shouldShowMenuFallback(precedingUserText, assistantText);
+                const cachedFallback = fallbackSelections.current[message.id];
+                if (menuSelection.groups.length === 0 && cachedFallback && cachedFallback.groups.length > 0) {
+                  previousMenuSelection = cachedFallback;
+                }
+                return (
+                  <div
+                    key={message.id}
+                    className={`bubble-in ${message.role === "user" ? "flex justify-end" : "space-y-2"}`}
+                  >
+                    {message.parts.map((part, index) => {
                     if (part.type === "text" && part.text) {
                       return (
                         <div
@@ -201,37 +341,47 @@ export default function ChatApp() {
                               : "max-w-[92%] rounded-2xl rounded-bl-md border border-line bg-tint px-4 py-3 text-sm leading-7 text-ink sm:max-w-[85%]"
                           }
                         >
-                          {part.text}
+                          {message.role === "user" ? (
+                            <span className="whitespace-pre-wrap">{part.text}</span>
+                          ) : (
+                            <Markdown text={part.text} />
+                          )}
                         </div>
                       );
                     }
-                    if (isToolUIPart(part)) {
-                      return (
-                        <details
-                          key={index}
-                          className="max-w-[92%] rounded-2xl border border-line bg-app px-3.5 py-2 text-xs text-ink sm:max-w-[85%]"
-                        >
-                          <summary className="min-h-11 cursor-pointer select-none py-2.5 text-xs font-bold sm:min-h-0 sm:py-1">
-                            Order step · {toolSummary(part)}
-                          </summary>
-                          <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-surface p-3 font-mono text-[11px] leading-5">
-                            {JSON.stringify(part, null, 2)}
-                          </pre>
-                        </details>
-                      );
-                    }
-                    return null;
-                  })}
-                </div>
-              ))}
+                      return null;
+                    })}
+
+                    {menuSelection.groups.length > 0 ? (
+                      <MenuCards selection={menuSelection} onAdd={addDish} />
+                    ) : showFallback && precedingUserText ? (
+                      <MenuFallback
+                        token={token}
+                        apiUrl={apiUrl}
+                        userText={precedingUserText}
+                        previous={previousForThisMessage}
+                        onAdd={addDish}
+                        onSelection={(selection) => {
+                          fallbackSelections.current[message.id] = selection;
+                        }}
+                      />
+                    ) : null}
+                  </div>
+                );
+              });
+              })()}
 
               {isWorking ? (
-                <p
+                <div
                   role="status"
-                  className="inline-flex items-center rounded-full bg-tint px-3 py-1.5 text-xs font-semibold text-muted"
+                  className="flex items-center gap-3 rounded-2xl border border-line bg-app px-4 py-3"
                 >
-                  Genie is checking the menu...
-                </p>
+                  <CookingLoader />
+                  <div>
+                    <p className="text-sm font-extrabold text-ink">Cooking up options...</p>
+                    <p className="text-xs text-muted">Genie is checking restaurants, menus and your cart.</p>
+                  </div>
+                </div>
               ) : null}
 
               {error || authError ? (

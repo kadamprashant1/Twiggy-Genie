@@ -14,7 +14,7 @@
 //   npm run eval -- --web-url http://localhost:3999 --out /tmp/results.json   # harness self-test
 //
 // Prerequisites: API running (npm run dev:api), web app running (npm run dev:web) with
-// GOOGLE_GENERATIVE_AI_API_KEY configured in apps/web/.env.local.
+// OPENROUTER_API_KEY (or GOOGLE_GENERATIVE_AI_API_KEY) configured in apps/web/.env.local.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -48,7 +48,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 
 // Load root .env and (if present) the web app's .env.local so API_URL / WEB_URL / pricing /
-// GOOGLE_GENERATIVE_AI_API_KEY are picked up.
+// OPENROUTER_API_KEY / GOOGLE_GENERATIVE_AI_API_KEY are picked up.
 loadEnv({ path: path.join(ROOT, ".env"), quiet: true });
 loadEnv({ path: path.join(ROOT, "apps", "web", ".env.local"), quiet: true, override: false });
 
@@ -135,6 +135,7 @@ async function createEvalToken(profile: EvalProfile): Promise<string> {
 interface ApiCartView {
   cartId: string | null;
   restaurant: { id: string; name: string; isOpen: boolean; city: string } | null;
+  restaurants?: Array<{ id: string; name: string; isOpen: boolean; city: string }>;
   items: Array<{
     cartItemId: string;
     dishId: string;
@@ -147,6 +148,8 @@ interface ApiCartView {
     spiceLevel: number;
     allergens: string[];
     prepTimeMin: number;
+    restaurantId?: string;
+    restaurantName?: string;
   }>;
   itemCount: number;
   subtotal: number;
@@ -176,13 +179,20 @@ interface ApiMenu {
 
 interface ApiOrder {
   id: string;
-  restaurantId: string;
+  restaurantId: string | null;
   restaurant?: { id: string; name: string; city: string };
   status: EvaluatedOrder["status"];
   total: number;
   etaMinutes: number;
   confirmationId: string | null;
-  items: Array<{ dishId: string; name: string; qty: number; price: number }>;
+  items: Array<{
+    dishId: string;
+    name: string;
+    qty: number;
+    price: number;
+    restaurantId?: string;
+    restaurantName?: string;
+  }>;
   createdAt: string;
 }
 
@@ -213,13 +223,16 @@ async function fetchFinalState(
     throw new Error(`GET /cart failed (${cartRes.status}): ${cartRes.text.slice(0, 300)}`);
   }
   const cartView = cartRes.body as ApiCartView;
+  const cartRestaurants =
+    cartView.restaurants ?? (cartView.restaurant ? [cartView.restaurant] : []);
   let cartRestaurant: EvaluatedRestaurant | null = null;
-  if (cartView.restaurant) {
-    const menu = await fetchMenu(token, cartView.restaurant.id, menuCache);
+  if (cartRestaurants.length === 1) {
+    const only = cartRestaurants[0]!;
+    const menu = await fetchMenu(token, only.id, menuCache);
     cartRestaurant = {
-      id: cartView.restaurant.id,
-      name: cartView.restaurant.name,
-      city: cartView.restaurant.city,
+      id: only.id,
+      name: only.name,
+      city: only.city,
       cuisine: menu?.cuisine ?? [],
     };
   }
@@ -236,7 +249,7 @@ async function fetchFinalState(
       allergens: it.allergens ?? [],
       spiceLevel: typeof it.spiceLevel === "number" ? it.spiceLevel : 0,
       prepTimeMin: typeof it.prepTimeMin === "number" ? it.prepTimeMin : 0,
-      restaurantId: cartView.restaurant?.id ?? "",
+      restaurantId: it.restaurantId ?? cartView.restaurant?.id ?? "",
     };
   });
   const cart: EvaluatedCart = {
@@ -256,16 +269,30 @@ async function fetchFinalState(
   const rawOrders = (ordersRes.body as ApiOrder[]) ?? [];
   const orders: EvaluatedOrder[] = [];
   for (const o of rawOrders) {
-    const menu = await fetchMenu(token, o.restaurantId, menuCache);
-    const restaurant: EvaluatedRestaurant = {
-      id: o.restaurantId,
-      name: o.restaurant?.name ?? menu?.name ?? o.restaurantId,
-      city: o.restaurant?.city ?? menu?.city ?? null,
-      cuisine: menu?.cuisine ?? [],
-    };
-    const byId = new Map((menu?.dishes ?? []).map((d) => [d.id, d]));
+    const restaurantIds = new Set<string>();
+    if (o.restaurantId) restaurantIds.add(o.restaurantId);
+    for (const snap of o.items ?? []) {
+      const rid = snap.restaurantId ?? o.restaurantId;
+      if (rid) restaurantIds.add(rid);
+    }
+    const menus = new Map<string, ApiMenu | null>();
+    for (const rid of restaurantIds) menus.set(rid, await fetchMenu(token, rid, menuCache));
+
+    let restaurant: EvaluatedRestaurant | null = null;
+    if (o.restaurantId) {
+      const menu = menus.get(o.restaurantId) ?? null;
+      restaurant = {
+        id: o.restaurantId,
+        name: o.restaurant?.name ?? menu?.name ?? o.restaurantId,
+        city: o.restaurant?.city ?? menu?.city ?? null,
+        cuisine: menu?.cuisine ?? [],
+      };
+    }
+
     const items: EvaluatedDish[] = (o.items ?? []).map((snap) => {
-      const dish = byId.get(snap.dishId);
+      const rid = snap.restaurantId ?? o.restaurantId ?? "";
+      const menu = menus.get(rid) ?? null;
+      const dish = (menu?.dishes ?? []).find((d) => d.id === snap.dishId);
       if (!dish) {
         cartIncomplete = false; // cart flag only applies to the cart
         extraViolations.push({
@@ -285,7 +312,7 @@ async function fetchFinalState(
         allergens: dish?.allergens ?? [],
         spiceLevel: dish?.spiceLevel ?? 0,
         prepTimeMin: dish?.prepTimeMin ?? 0,
-        restaurantId: o.restaurantId,
+        restaurantId: rid,
       };
     });
     orders.push({
@@ -392,7 +419,7 @@ async function runIntent(intent: SampleIntent): Promise<EvalRunResult> {
   const baseFields = {
     id: intent.id,
     intentType: intent.expectedOutcome.type,
-    message: intent.message,
+    message: intent.message ?? (intent.turns ?? []).join(" → "),
     profile: intent.profile,
   };
 
@@ -428,35 +455,79 @@ async function runIntent(intent: SampleIntent): Promise<EvalRunResult> {
   let latencyMs = 0;
 
   try {
+    const turns = intent.turns && intent.turns.length > 0 ? intent.turns : [intent.message ?? ""];
+    const history: Array<Record<string, unknown>> = [];
     const started = performance.now();
-    const res = await fetch(`${WEB_URL}/api/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        messages: [
-          {
-            id: `eval-${intent.id}-${crypto.randomUUID()}`,
-            role: "user",
-            parts: [{ type: "text", text: intent.message }],
-          },
-        ],
-        userToken: token,
-      }),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    const raw = await res.text();
-    latencyMs = Math.round(performance.now() - started);
+    const streamErrorList: string[] = [];
+    let totalIn = 0;
+    let totalOut = 0;
+    let totalTok = 0;
+    let sawUsage = false;
 
-    if (!res.ok) {
-      throw new Error(`chat route returned HTTP ${res.status}: ${raw.slice(0, 400)}`);
+    for (let turnIndex = 0; turnIndex < turns.length; turnIndex++) {
+      const turnText = turns[turnIndex]!;
+      history.push({
+        id: `eval-${intent.id}-${turnIndex}-${crypto.randomUUID()}`,
+        role: "user",
+        parts: [{ type: "text", text: turnText }],
+      });
+      const res = await fetch(`${WEB_URL}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ messages: history, userToken: token }),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      const raw = await res.text();
+      if (!res.ok) {
+        throw new Error(`chat route returned HTTP ${res.status}: ${raw.slice(0, 400)}`);
+      }
+      const parsed = parseUIMessageStream(raw);
+      replyText = parsed.replyText;
+      finishReason = parsed.finishReason;
+      streamErrorList.push(...parsed.errors);
+
+      const assistantParts: Array<Record<string, unknown>> = [];
+      for (const tc of parsed.toolCalls) {
+        const toolCallId =
+          tc.toolCallId ?? `eval-${intent.id}-t${turnIndex}-${parsedToolCalls.length}-${tc.name}`;
+        if (tc.error) {
+          assistantParts.push({
+            type: "dynamic-tool",
+            toolCallId,
+            toolName: tc.name,
+            state: "output-error",
+            input: tc.input ?? {},
+            errorText: tc.error,
+          });
+        } else if (tc.output !== undefined) {
+          assistantParts.push({
+            type: "dynamic-tool",
+            toolCallId,
+            toolName: tc.name,
+            state: "output-available",
+            input: tc.input ?? {},
+            output: tc.output,
+          });
+        }
+      }
+      if (parsed.replyText) assistantParts.push({ type: "text", text: parsed.replyText });
+      history.push({
+        id: `eval-${intent.id}-a${turnIndex}-${crypto.randomUUID()}`,
+        role: "assistant",
+        parts: assistantParts,
+      });
+      parsedToolCalls = [...parsedToolCalls, ...parsed.toolCalls];
+      if (parsed.usage) {
+        sawUsage = true;
+        totalIn += parsed.usage.inputTokens ?? 0;
+        totalOut += parsed.usage.outputTokens ?? 0;
+        totalTok += parsed.usage.totalTokens ?? (parsed.usage.inputTokens ?? 0) + (parsed.usage.outputTokens ?? 0);
+      }
     }
 
-    const parsed = parseUIMessageStream(raw);
-    replyText = parsed.replyText;
-    parsedToolCalls = parsed.toolCalls;
-    usage = parsed.usage;
-    streamErrors = parsed.errors;
-    finishReason = parsed.finishReason;
+    latencyMs = Math.round(performance.now() - started);
+    usage = sawUsage ? { inputTokens: totalIn, outputTokens: totalOut, totalTokens: totalTok } : null;
+    streamErrors = streamErrorList;
   } catch (err) {
     return {
       ...baseFields,
@@ -597,9 +668,13 @@ async function preflight(): Promise<void> {
     fatal(`Web app not reachable at ${WEB_URL}. Start it first: npm run dev:web`);
   }
 
-  if (WEB_URL === "http://localhost:3000" && !process.env.GOOGLE_GENERATIVE_AI_API_KEY) {
+  if (
+    WEB_URL === "http://localhost:3000" &&
+    !process.env.OPENROUTER_API_KEY &&
+    !process.env.GOOGLE_GENERATIVE_AI_API_KEY
+  ) {
     console.warn(
-      "[eval] WARNING: GOOGLE_GENERATIVE_AI_API_KEY is not set in the environment or apps/web/.env.local.\n" +
+      "[eval] WARNING: neither OPENROUTER_API_KEY nor GOOGLE_GENERATIVE_AI_API_KEY is set in the environment or apps/web/.env.local.\n" +
         "        The /api/chat route will answer HTTP 500 and every intent will be recorded as an error."
     );
   }

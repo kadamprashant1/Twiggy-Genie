@@ -2,12 +2,15 @@
 export interface SampleIntent {
   id: string;
   profile: {
-    diet: "veg" | "jain" | "eggetarian" | "nonveg";
-    allergens: string[];
-    city: string;
-    budget: number;
+  diet: "veg" | "jain" | "vegan" | "eggetarian" | "nonveg";
+  allergens: string[];
+  city: string;
+  budget: number;
   };
-  message: string;
+  /** Single-turn message. Optional when `turns` is provided. */
+  message?: string;
+  /** Optional multi-turn conversation (overrides `message` when present). */
+  turns?: string[];
   expectedOutcome: {
     type: "place_order" | "clarify" | "refuse";
     constraints?: Record<string, unknown> & {

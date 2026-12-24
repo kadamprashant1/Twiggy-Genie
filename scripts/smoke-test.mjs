@@ -301,8 +301,11 @@ async function main() {
   if (fx.otherRestaurantVeg) {
     const crossRest = await api("POST", "/cart/items", { token, body: { dishId: fx.otherRestaurantVeg.id, quantity: 1 } });
     check(
-      "adding a dish from another restaurant → 409 other_restaurant_in_cart",
-      crossRest.status === 409 && crossRest.body?.error === "other_restaurant_in_cart",
+      "adding a dish from another restaurant → 201, cart holds both restaurants",
+      crossRest.status === 201 &&
+        crossRest.body?.items?.length === 2 &&
+        Array.isArray(crossRest.body?.restaurants) &&
+        crossRest.body.restaurants.length === 2,
       crossRest.body
     );
   } else {

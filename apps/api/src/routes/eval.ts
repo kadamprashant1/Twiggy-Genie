@@ -36,7 +36,7 @@ function evalSecretGate(req: Request, _res: Response, next: NextFunction): void 
 }
 
 const evalTokenSchema = z.object({
-  diet: z.enum(["veg", "jain", "eggetarian", "nonveg"]),
+  diet: z.enum(["veg", "jain", "vegan", "eggetarian", "nonveg"]),
   allergens: z.array(z.string().trim().min(1).max(40)).max(20).default([]),
   city: z.string().trim().min(2).max(60),
   budget: z.coerce.number().int().min(50).max(100_000).default(500),

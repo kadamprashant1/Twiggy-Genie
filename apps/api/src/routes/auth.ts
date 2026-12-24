@@ -14,7 +14,7 @@ const authLimiter = rateLimit({
   max: config.authRateLimit.max,
 });
 
-const dietEnum = z.enum(["veg", "jain", "eggetarian", "nonveg"]);
+const dietEnum = z.enum(["veg", "jain", "vegan", "eggetarian", "nonveg"]);
 const emailSchema = z.email().max(254);
 
 const signupSchema = z.object({

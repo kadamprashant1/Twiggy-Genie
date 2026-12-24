@@ -12,6 +12,7 @@ datasource db {
 enum Diet {
   VEG
   JAIN
+  VEGAN
   EGGETARIAN
   NONVEG
 }
@@ -103,8 +104,8 @@ model Order {
   id             String       @id @default(cuid())
   userId         String
   user           User         @relation(fields: [userId], references: [id])
-  restaurantId   String
-  restaurant     Restaurant   @relation(fields: [restaurantId], references: [id])
+  restaurantId   String? // set only when every item belongs to one restaurant; multi-restaurant orders leave it null
+  restaurant     Restaurant?  @relation(fields: [restaurantId], references: [id])
   status         OrderStatus  @default(PLACED)
   total          Int
   etaMinutes     Int

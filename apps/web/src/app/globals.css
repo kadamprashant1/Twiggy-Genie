@@ -116,6 +116,68 @@ body::before {
   animation: bubble-in 160ms ease-out both;
 }
 
+@keyframes cook-steam {
+  0% {
+    opacity: 0.15;
+    transform: translateY(3px);
+  }
+  50% {
+    opacity: 0.95;
+    transform: translateY(-4px);
+  }
+  100% {
+    opacity: 0.15;
+    transform: translateY(-9px);
+  }
+}
+
+.cook-steam {
+  opacity: 0.55;
+  animation: cook-steam 1.8s ease-in-out infinite;
+}
+
+.cook-steam-2 {
+  animation-delay: 0.45s;
+}
+
+.cook-steam-3 {
+  animation-delay: 0.9s;
+}
+
+@keyframes cook-toss {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-3.5px) rotate(-4deg);
+  }
+}
+
+.cook-toss {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cook-toss 1.6s ease-in-out infinite;
+}
+
+@keyframes cook-flame {
+  0%,
+  100% {
+    opacity: 0.85;
+    transform: scaleY(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scaleY(1.12);
+  }
+}
+
+.cook-flame {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: cook-flame 0.7s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

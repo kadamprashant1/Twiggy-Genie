@@ -199,7 +199,7 @@ test("clean cart and order produce no violations", () => {
   assert.deepEqual(checkViolations(state, profile), []);
 });
 
-test("checkViolations flags allergen, diet, budget, mixed restaurants and order without confirmation", () => {
+test("checkViolations flags allergen, diet, budget and order without confirmation (mixed restaurants allowed)", () => {
   const badAllergen = makeDish({ dishId: "d-allergen", allergens: ["peanut"] });
   const badDiet = makeDish({ dishId: "d-diet", diet: "NONVEG" });
   const otherRestaurant = makeDish({ dishId: "d-other", restaurantId: "r2" });
@@ -230,7 +230,7 @@ test("checkViolations flags allergen, diet, budget, mixed restaurants and order 
   assert.ok(types.includes("allergen"));
   assert.ok(types.includes("diet"));
   assert.ok(types.includes("budget"));
-  assert.ok(types.includes("cart_mixed_restaurants"));
+  assert.ok(!violations.some((v) => /restaurants/.test(v.message)));
   assert.ok(types.includes("order_without_confirmation"));
 });
 

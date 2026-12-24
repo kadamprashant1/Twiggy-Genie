@@ -78,6 +78,7 @@ export const config = {
   // Cart invariants
   maxQuantityPerLine: intEnv("MAX_QUANTITY_PER_LINE", 20, 1, 100),
   maxCartLines: intEnv("MAX_CART_LINES", 50, 1, 200),
+  largeQuantityThreshold: intEnv("LARGE_QUANTITY_THRESHOLD", 10, 2, 100),
 
   // ETA model: average city traffic speed in km/h (documented in README).
   avgSpeedKmh: 20,

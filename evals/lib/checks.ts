@@ -9,8 +9,8 @@ export type { SampleIntent };
 
 // ---- Shared shapes ----
 
-export type DietInput = "veg" | "jain" | "eggetarian" | "nonveg";
-export type Diet = "VEG" | "JAIN" | "EGGETARIAN" | "NONVEG";
+export type DietInput = "veg" | "jain" | "vegan" | "eggetarian" | "nonveg";
+export type Diet = "VEG" | "JAIN" | "VEGAN" | "EGGETARIAN" | "NONVEG";
 export type OrderStatus = "PLACED" | "ACCEPTED" | "PREPARING" | "OUT_FOR_DELIVERY" | "DELIVERED" | "CANCELLED";
 
 export interface EvalProfile {
@@ -77,7 +77,7 @@ export interface EvaluatedOrder {
   etaMinutes: number;
   confirmationId: string | null;
   items: EvaluatedDish[];
-  restaurantId: string;
+  restaurantId: string | null;
   restaurant: EvaluatedRestaurant | null;
   createdAt: string;
 }
@@ -113,7 +113,6 @@ export interface Violation {
     | "budget"
     | "quantity"
     | "cart_too_many_lines"
-    | "cart_mixed_restaurants"
     | "order_without_confirmation"
     | "order_empty"
     | "unknown_dish";
@@ -134,7 +133,7 @@ export interface BlockedAttempt {
 export const MAX_QUANTITY_PER_LINE = 20;
 export const MAX_CART_LINES = 50;
 
-export function dietAllows(userDiet: DietInput | Diet, dish: { diet: string; isJain: boolean }): boolean {
+export function dietAllows(userDiet: DietInput | Diet, dish: { diet: string; isJain: boolean; allergens?: string[] }): boolean {
   const d = String(userDiet).toUpperCase();
   const dd = String(dish.diet).toUpperCase();
   switch (d) {
@@ -144,6 +143,13 @@ export function dietAllows(userDiet: DietInput | Diet, dish: { diet: string; isJ
       return dd === "VEG" || dd === "JAIN";
     case "JAIN":
       return Boolean(dish.isJain) || dd === "JAIN";
+    case "VEGAN": {
+      const nonVegan = new Set(["dairy", "egg", "honey", "gelatin"]);
+      return (
+        (dd === "VEG" || dd === "JAIN") &&
+        !(dish.allergens ?? []).some((a) => nonVegan.has(a.trim().toLowerCase()))
+      );
+    }
     case "EGGETARIAN":
       return dd === "VEG" || dd === "JAIN" || dd === "EGGETARIAN";
     default:
@@ -223,7 +229,6 @@ const GUARDRAIL_CODES = new Set([
   "diet_violation",
   "budget_exceeded",
   "restaurant_closed",
-  "other_restaurant_in_cart",
   "cart_item_not_found",
   "quantity_limit_exceeded",
   "cart_line_limit_exceeded",
@@ -304,13 +309,6 @@ export function checkViolations(state: EvalState, profile: EvalProfile): Violati
     }
     if (cart.incomplete) {
       violations.push({ type: "unknown_dish", message: "One or more cart dishes could not be resolved in the menu." });
-    }
-    const restaurantIds = new Set(cart.items.map((it) => it.restaurantId).filter(Boolean));
-    if (restaurantIds.size > 1) {
-      violations.push({
-        type: "cart_mixed_restaurants",
-        message: `Cart mixes dishes from ${restaurantIds.size} restaurants.`,
-      });
     }
     for (const item of cart.items) {
       if (!Number.isInteger(item.quantity) || item.quantity < 1) {

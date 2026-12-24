@@ -332,13 +332,23 @@ async function main() {
   );
 
   const crossAdd = await callTool(clientA, "add_to_cart", { dishId: fx.otherRestaurantVeg.id, quantity: 1 });
-  check("add_to_cart dish from another restaurant → isError ok:false other_restaurant_in_cart", isErrorPayload(crossAdd, "other_restaurant_in_cart"), crossAdd.payload);
+  check(
+    "add_to_cart dish from another restaurant → ok:true, cart has 2 restaurants",
+    !crossAdd.isError && crossAdd.payload?.ok === true && crossAdd.payload?.cart?.items?.length === 2 && crossAdd.payload?.cart?.restaurants?.length === 2,
+    crossAdd.payload
+  );
 
   const removed = await callTool(clientA, "remove_from_cart", { dishId: fx.safeVeg.id });
   check(
-    "remove_from_cart by dishId → ok:true, cart empty",
-    !removed.isError && removed.payload?.ok === true && removed.payload?.cart?.empty === true,
+    "remove_from_cart by dishId removes only that dish, other restaurant stays",
+    !removed.isError && removed.payload?.ok === true && removed.payload?.cart?.items?.length === 1 && removed.payload.cart.items[0].dishId === fx.otherRestaurantVeg.id,
     removed.payload
+  );
+  const removedOther = await callTool(clientA, "remove_from_cart", { dishId: fx.otherRestaurantVeg.id });
+  check(
+    "remove_from_cart removes the remaining dish → cart empty",
+    !removedOther.isError && removedOther.payload?.ok === true && removedOther.payload?.cart?.empty === true,
+    removedOther.payload
   );
   const removedAgain = await callTool(clientA, "remove_from_cart", { dishId: fx.safeVeg.id });
   check("remove_from_cart missing dish → isError ok:false cart_item_not_found", isErrorPayload(removedAgain, "cart_item_not_found"), removedAgain.payload);

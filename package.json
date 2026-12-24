@@ -20,6 +20,9 @@
     "start": "npm run start -w @twiggy/api",
     "smoke": "node scripts/smoke-test.mjs",
     "smoke:mcp": "node scripts/mcp-smoke-test.mjs",
+    "verify:mcp": "node scripts/verify-mcp.mjs",
+    "verify:db": "node scripts/check-db.mjs",
+    "db:reset-test-data": "node scripts/reset-test-data.mjs",
     "eval": "tsx evals/run.ts",
     "eval:checks": "tsx evals/checks.test.ts"
   },

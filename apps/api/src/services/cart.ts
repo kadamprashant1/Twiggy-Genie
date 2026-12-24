@@ -1,4 +1,6 @@
-// Cart services — single-restaurant cart with server-side diet, allergen and budget guardrails.
+// Cart services — server-side diet, allergen, budget and availability guardrails.
+// A cart can hold dishes from one or more restaurants; preview/place produce a single
+// order that snapshots every line with its restaurant.
 // These guardrails live here (the service layer), not in prompts, so REST callers and the
 // Day-2 MCP tools enforce the exact same rules.
 import type { Diet, Prisma, PrismaClient } from "@prisma/client";
@@ -20,11 +22,22 @@ export interface CartViewItem {
   spiceLevel: number;
   allergens: string[];
   prepTimeMin: number;
+  restaurantId: string;
+  restaurantName: string;
+}
+
+export interface CartRestaurant {
+  id: string;
+  name: string;
+  isOpen: boolean;
+  city: string;
 }
 
 export interface CartView {
   cartId: string | null;
-  restaurant: { id: string; name: string; isOpen: boolean; city: string } | null;
+  /** Present only when every cart line belongs to one restaurant; null for multi-restaurant carts. */
+  restaurant: CartRestaurant | null;
+  restaurants: CartRestaurant[];
   items: CartViewItem[];
   itemCount: number;
   subtotal: number;
@@ -35,14 +48,24 @@ export interface CartView {
 
 // ---- Guardrail helpers (pure functions, easy to unit test) ----
 
+const NON_VEGAN_ALLERGENS = new Set(["dairy", "egg", "honey", "gelatin"]);
+
+export function hasNonVeganIngredient(allergens: string[]): boolean {
+  return allergens.some((a) => NON_VEGAN_ALLERGENS.has(canonicalAllergen(a)));
+}
+
 /**
  * Diet compatibility rules (server-side guardrail):
  *  - NONVEG users can order anything.
  *  - VEG users can order VEG dishes (including Jain dishes, which are also vegetarian).
  *  - JAIN users can only order dishes marked isJain (or jain-only dishes).
+ *  - VEGAN users can order VEG/JAIN dishes with no dairy/egg/honey/gelatin tags.
  *  - EGGETARIAN users can order VEG, JAIN and EGGETARIAN dishes.
  */
-export function isDishCompatibleWithDiet(userDiet: Diet, dish: { diet: Diet; isJain: boolean }): boolean {
+export function isDishCompatibleWithDiet(
+  userDiet: Diet,
+  dish: { diet: Diet; isJain: boolean; allergens?: string[] }
+): boolean {
   switch (userDiet) {
     case "NONVEG":
       return true;
@@ -50,6 +73,8 @@ export function isDishCompatibleWithDiet(userDiet: Diet, dish: { diet: Diet; isJ
       return dish.diet === "VEG" || dish.diet === "JAIN";
     case "JAIN":
       return dish.isJain || dish.diet === "JAIN";
+    case "VEGAN":
+      return (dish.diet === "VEG" || dish.diet === "JAIN") && !hasNonVeganIngredient(dish.allergens ?? []);
     case "EGGETARIAN":
       return dish.diet === "VEG" || dish.diet === "JAIN" || dish.diet === "EGGETARIAN";
     default:
@@ -57,17 +82,69 @@ export function isDishCompatibleWithDiet(userDiet: Diet, dish: { diet: Diet; isJ
   }
 }
 
-/** Case-insensitive allergen overlap. Returns the matching user allergen, or undefined. */
+// Common ingredient/allergen synonyms mapped onto the canonical dataset labels.
+const ALLERGEN_ALIASES: Record<string, string> = {
+  milk: "dairy",
+  cheese: "dairy",
+  butter: "dairy",
+  ghee: "dairy",
+  paneer: "dairy",
+  curd: "dairy",
+  yogurt: "dairy",
+  yoghurt: "dairy",
+  cream: "dairy",
+  wheat: "gluten",
+  gluten: "gluten",
+  nut: "tree-nuts",
+  nuts: "tree-nuts",
+  "tree nut": "tree-nuts",
+  "tree nuts": "tree-nuts",
+  "tree-nut": "tree-nuts",
+  "tree-nuts": "tree-nuts",
+  almond: "tree-nuts",
+  almonds: "tree-nuts",
+  cashew: "tree-nuts",
+  cashews: "tree-nuts",
+  walnut: "tree-nuts",
+  walnuts: "tree-nuts",
+  pistachio: "tree-nuts",
+  pistachios: "tree-nuts",
+  peanut: "peanut",
+  peanuts: "peanut",
+  groundnut: "peanut",
+  groundnuts: "peanut",
+  egg: "egg",
+  eggs: "egg",
+  fish: "fish",
+  shellfish: "shellfish",
+  prawn: "shellfish",
+  prawns: "shellfish",
+  shrimp: "shellfish",
+  crab: "shellfish",
+  soy: "soy",
+  soya: "soy",
+  sesame: "sesame",
+  til: "sesame",
+  honey: "honey",
+  gelatin: "gelatin",
+  gelatine: "gelatin",
+};
+
+export function canonicalAllergen(value: string): string {
+  const key = value.trim().toLowerCase().replace(/[_]+/g, "-").replace(/\s+/g, " ");
+  return ALLERGEN_ALIASES[key] ?? key.replace(/\s+/g, "-");
+}
+
+/** Case-insensitive allergen overlap using canonical labels (nuts → tree-nuts, milk → dairy, etc.). */
 export function findAllergenConflict(userAllergens: string[], dishAllergens: string[]): string | undefined {
   const userSet = new Set(
     userAllergens
-      .map((a) => a.trim().toLowerCase())
+      .map((a) => canonicalAllergen(a))
       .filter((a) => a.length > 0)
   );
   if (userSet.size === 0) return undefined;
-  return dishAllergens
-    .map((a) => a.trim().toLowerCase())
-    .find((a) => userSet.has(a));
+  const canonicalDish = dishAllergens.map((a) => canonicalAllergen(a));
+  return canonicalDish.find((a) => userSet.has(a));
 }
 
 /** Invalidate any outstanding preview confirmations whenever the cart changes. */
@@ -98,6 +175,7 @@ export async function getCartView(userId: string, db: Db = prisma): Promise<Cart
     return {
       cartId: cart?.id ?? null,
       restaurant: null,
+      restaurants: [],
       items: [],
       itemCount: 0,
       subtotal: 0,
@@ -107,7 +185,19 @@ export async function getCartView(userId: string, db: Db = prisma): Promise<Cart
     };
   }
 
-  const firstDish = cart.items[0]!.dish;
+  const restaurantMap = new Map<string, CartRestaurant>();
+  for (const it of cart.items) {
+    if (!restaurantMap.has(it.dish.restaurant.id)) {
+      restaurantMap.set(it.dish.restaurant.id, {
+        id: it.dish.restaurant.id,
+        name: it.dish.restaurant.name,
+        isOpen: it.dish.restaurant.isOpen,
+        city: it.dish.restaurant.city,
+      });
+    }
+  }
+  const restaurants = [...restaurantMap.values()];
+
   const items: CartViewItem[] = cart.items.map((it) => ({
     cartItemId: it.id,
     dishId: it.dishId,
@@ -120,17 +210,15 @@ export async function getCartView(userId: string, db: Db = prisma): Promise<Cart
     spiceLevel: it.dish.spiceLevel,
     allergens: it.dish.allergens,
     prepTimeMin: it.dish.prepTimeMin,
+    restaurantId: it.dish.restaurant.id,
+    restaurantName: it.dish.restaurant.name,
   }));
   const subtotal = items.reduce((sum, it) => sum + it.lineTotal, 0);
 
   return {
     cartId: cart.id,
-    restaurant: {
-      id: firstDish.restaurant.id,
-      name: firstDish.restaurant.name,
-      isOpen: firstDish.restaurant.isOpen,
-      city: firstDish.restaurant.city,
-    },
+    restaurant: restaurants.length === 1 ? restaurants[0]! : null,
+    restaurants,
     items,
     itemCount: items.reduce((sum, it) => sum + it.quantity, 0),
     subtotal,
@@ -143,8 +231,9 @@ export async function getCartView(userId: string, db: Db = prisma): Promise<Cart
 /**
  * Add a dish to the cart.
  * Enforces: dish exists, diet guardrail, allergen guardrail, restaurant open,
- * single-restaurant cart, quantity limits, positive integer quantity, cart-wide budget.
+ * quantity limits, positive integer quantity, cart-wide budget.
  * Adding an existing dish increments its quantity (one line per dish).
+ * Dishes from different restaurants can share one cart; orders snapshot each line's restaurant.
  */
 export async function addToCart(userId: string, dishId: string, quantity: number): Promise<CartView> {
   if (!Number.isInteger(quantity) || quantity < 1) {
@@ -197,27 +286,13 @@ export async function addToCart(userId: string, dishId: string, quantity: number
       });
     }
 
-    // Cart invariants: one active cart per user, one restaurant per cart
+    // Cart invariants: one active cart per user; lines may come from multiple restaurants.
     const cart = await tx.cart.upsert({
       where: { userId },
       create: { userId },
       update: {},
       include: { items: { include: { dish: true } } },
     });
-
-    const existingOtherRestaurant = cart.items.find((it) => it.dish.restaurantId !== dish.restaurantId);
-    if (existingOtherRestaurant) {
-      throw new HttpError(
-        409,
-        "other_restaurant_in_cart",
-        `Your cart already contains dishes from another restaurant. A cart can only hold dishes from one restaurant — clear the cart or finish that order first.`,
-        {
-          cartRestaurantId: existingOtherRestaurant.dish.restaurantId,
-          requestedRestaurantId: dish.restaurantId,
-          requestedRestaurantName: dish.restaurant.name,
-        }
-      );
-    }
 
     const existingLine = cart.items.find((it) => it.dishId === dish.id);
     const newQuantity = (existingLine?.quantity ?? 0) + quantity;

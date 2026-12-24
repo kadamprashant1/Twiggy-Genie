@@ -3,7 +3,7 @@
 // which validates `structuredContent` before it is returned to the client.
 import { z } from "zod";
 
-export const dietSchema = z.enum(["VEG", "JAIN", "EGGETARIAN", "NONVEG"]);
+export const dietSchema = z.enum(["VEG", "JAIN", "VEGAN", "EGGETARIAN", "NONVEG"]);
 export const orderStatusSchema = z.enum([
   "PLACED",
   "ACCEPTED",
@@ -69,18 +69,21 @@ export const cartItemSchema = z.object({
   spiceLevel: z.number().int(),
   allergens: z.array(z.string()),
   prepTimeMin: z.number().int(),
+  restaurantId: z.string(),
+  restaurantName: z.string(),
+});
+
+const cartRestaurantSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  isOpen: z.boolean(),
+  city: z.string(),
 });
 
 export const cartSchema = z.object({
   cartId: z.string().nullable(),
-  restaurant: z
-    .object({
-      id: z.string(),
-      name: z.string(),
-      isOpen: z.boolean(),
-      city: z.string(),
-    })
-    .nullable(),
+  restaurant: cartRestaurantSchema.nullable(),
+  restaurants: z.array(cartRestaurantSchema),
   items: z.array(cartItemSchema),
   itemCount: z.number().int(),
   subtotal: z.number().int(),
@@ -94,6 +97,8 @@ export const snapshotItemSchema = z.object({
   name: z.string(),
   qty: z.number().int(),
   price: z.number().int(),
+  restaurantId: z.string().optional(),
+  restaurantName: z.string().optional(),
 });
 
 export const previewSchema = z.object({
@@ -104,7 +109,8 @@ export const previewSchema = z.object({
   needsExtraConfirmation: z.boolean(),
   expiresAt: z.string(),
   budget: z.number().int(),
-  restaurant: z.object({ id: z.string(), name: z.string() }),
+  restaurant: z.object({ id: z.string(), name: z.string() }).nullable(),
+  restaurants: z.array(z.object({ id: z.string(), name: z.string() })),
   items: z.array(snapshotItemSchema),
 });
 
@@ -115,10 +121,11 @@ export const orderEventSchema = z.object({
 
 export const orderSchema = z.object({
   id: z.string(),
-  restaurantId: z.string(),
+  restaurantId: z.string().nullable(),
   restaurant: z
     .object({ id: z.string(), name: z.string(), city: z.string() })
     .optional(),
+  restaurants: z.array(z.object({ id: z.string(), name: z.string() })).optional(),
   status: orderStatusSchema,
   total: z.number().int(),
   etaMinutes: z.number().int(),
