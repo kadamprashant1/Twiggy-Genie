@@ -13,6 +13,7 @@ import { MenuCards } from "./MenuCards";
 import { MenuFallback, shouldShowMenuFallback } from "./MenuFallback";
 import { ProfileDialog } from "./ProfileDialog";
 import { formatProfileLabel, isTokenExpired, type AuthUser } from "@/lib/auth";
+import { redactSensitiveOutput, trimMessagesForContext } from "@/lib/chat-guardrails";
 import {
   getSpeechRecognitionCtor,
   getSpeechSynthesis,
@@ -359,6 +360,12 @@ function OrderDesk({
       new DefaultChatTransport<UIMessage>({
         api: "/api/chat",
         body: { userToken: token },
+        prepareSendMessagesRequest: ({ messages, body }) => ({
+          body: {
+            ...(body ?? {}),
+            messages: trimMessagesForContext(messages),
+          },
+        }),
       }),
     [token],
   );
@@ -423,11 +430,13 @@ function OrderDesk({
   }
 
   function assistantMessageText(message: UIMessage): string {
-    return message.parts
-      .filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .join("\n")
-      .trim();
+    return redactSensitiveOutput(
+      message.parts
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("\n")
+        .trim(),
+    );
   }
 
   function cancelSpeech() {
@@ -1023,7 +1032,7 @@ function OrderDesk({
                           {message.role === "user" ? (
                             <span className="whitespace-pre-wrap">{part.text}</span>
                           ) : (
-                            <Markdown text={part.text} />
+                            <Markdown text={redactSensitiveOutput(part.text)} />
                           )}
                         </div>
                       );
