@@ -47,7 +47,6 @@ flowchart TB
    `evals/run.ts` mints an eval user (`POST /api/eval/token`), sends one or multi-turn conversations to `/api/chat`, parses the AI SDK UI stream, then independently fetches `GET /cart` + `GET /orders` and scores pass/fail/violations with `evals/lib/checks.ts`.
 
 ## Auth flow
-
 ```mermaid
 sequenceDiagram
     autonumber
@@ -82,7 +81,10 @@ sequenceDiagram
         API-->>C: structuredContent / isError payload
     end
 
-    Note over API,DB: Signup/login: HS256 pinned; JWT_SECRET ≥ 16 chars at boot.<br/>Eval token: narrow profile-only, isEvalUser=true, rate-limited, optional x-eval-secret.<br/>Passwords: bcrypt cost 10, never returned by any endpoint.<br/>Web stores JWT in localStorage twiggy-token; sign out clears it and remounts the desk.
+    Note over API,DB: Signup/login pins HS256 and requires JWT_SECRET at least 16 chars at boot.
+    Note over API,DB: Eval token is narrow (profile-only), isEvalUser=true, rate-limited, optional x-eval-secret.
+    Note over API,DB: Passwords use bcrypt cost 10 and are never returned by any endpoint.
+    Note over API,DB: Web stores JWT in localStorage twiggy-token. Sign out clears it and remounts the desk.
 ```
 
 ```mermaid
@@ -135,7 +137,8 @@ sequenceDiagram
     participant S as Shared services
     participant L as ActivityLog (PostgreSQL)
 
-    Note over API: AsyncLocalStorage source = REST or MCP<br/>Simulator timers log explicitly with source SYSTEM
+    Note over API: AsyncLocalStorage source = REST or MCP.
+    Note over API: Simulator timers log explicitly with source SYSTEM.
     U->>API: POST /cart/items (or PATCH / remove)
     A->>API: MCP add_to_cart / update_cart_item / remove_from_cart
     API->>S: addToCart(userId, dishId, quantity)
@@ -149,7 +152,8 @@ sequenceDiagram
     end
     API->>S: placeOrder(userId, confirmationId) / cancelOrder(userId, orderId)
     S->>L: ORDER_PLACED / ORDER_CANCELLED with userId + source
-    Note over L: Simulator writes ORDER_STATUS_CHANGED source SYSTEM<br/>for ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED
+    Note over L: Simulator writes ORDER_STATUS_CHANGED source SYSTEM.
+    Note over L: Progresses ACCEPTED to PREPARING to OUT_FOR_DELIVERY to DELIVERED.
     U->>API: GET /activity?limit=12 (Bearer JWT)
     A->>API: POST /mcp get_activity_log({ limit, before })
     API->>S: listActivity(userId, { limit, before })
