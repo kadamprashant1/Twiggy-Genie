@@ -214,11 +214,12 @@ On Vercel (project with **Root Directory = `apps/web`**), set:
 |---|---|
 | `API_URL` | `https://twiggy-genie-api.onrender.com` |
 | `NEXT_PUBLIC_API_URL` | `https://twiggy-genie-api.onrender.com` |
-| `OPENROUTER_API_KEY` | your OpenRouter key from <https://openrouter.ai/keys> |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | your Gemini key from <https://aistudio.google.com/apikey> (primary LLM for chat + MCP tool calling; voice input uses the browser, not Google) |
+| `GEMINI_CHAT_MODEL` | optional chat model override, default `gemini-3.5-flash-lite` |
+| `OPENROUTER_API_KEY` | optional fallback key from <https://openrouter.ai/keys> (used only when `GOOGLE_GENERATIVE_AI_API_KEY` is empty) |
 | `OPENROUTER_MODEL` | tool-capable model slug, default `google/gemini-2.5-flash` |
-| `OPENROUTER_APP_URL` | optional attribution URL, your Vercel URL |
 
-(`GOOGLE_GENERATIVE_AI_API_KEY` still works as a fallback if `OPENROUTER_API_KEY` is empty.)
+Gemini is preferred whenever `GOOGLE_GENERATIVE_AI_API_KEY` is set; OpenRouter is only the fallback.
 
 Redeploy the web app. Then go back to Render → `twiggy-genie-api` → **Environment** → set:
 
@@ -243,7 +244,7 @@ Save; Render restarts automatically. Open the Vercel site, ask Genie for a dish,
 | MCP client cannot connect, `405` or `404` | Client set to SSE or wrong path | URL must end with `/mcp`; transport must be **Streamable HTTP**; server only accepts `POST` |
 | First request takes 30–60 s | Render free instance slept | Wait and retry; keep the service warm with a ping to `/health` before judging, or upgrade to always-on |
 | Login works locally but web cart stays empty in production | Browser blocked by CORS or `NEXT_PUBLIC_API_URL` still localhost | Set `CORS_ORIGIN` to the Vercel origin on Render and rebuild the web app after changing `NEXT_PUBLIC_API_URL` (it is baked at build time) |
-| Eval tokens fail with `unknown_city` | City not in `data/cities.json` | Use Mumbai, Delhi or Bengaluru (the placeholder dataset cities) |
+| Eval tokens fail with `unknown_city` | City not in `data/cities.json` | Use one of the dataset cities: Bengaluru, Mumbai, Delhi, Hyderabad, Chennai or Pune |
 | `track_order` never changes status | Simulator disabled or instance restarted mid-order | Keep `ORDER_SIMULATION=on`, single instance; orders resume simulation after a restart |
 | Orders exist but `db:seed` was re-run | Seed resets catalog and dependent rows | Re-run migrations/seed only before opening traffic |
 

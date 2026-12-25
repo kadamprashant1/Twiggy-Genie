@@ -2,6 +2,8 @@
 
 Next.js 16 (App Router, Turbopack) chat UI for the Twiggy Genie food-ordering agent.
 
+**Live UI:** https://twiggy-genie-prashant.vercel.app/
+
 ## Run locally
 
 From the repository root:
