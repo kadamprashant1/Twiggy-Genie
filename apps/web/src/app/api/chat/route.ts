@@ -51,7 +51,7 @@ Rules:
 
 const API_BASE = (process.env.API_URL ?? "http://localhost:3001").replace(/\/+$/, "");
 
-const MAX_CHAT_BODY_CHARS = 200_000;
+const MAX_CHAT_BODY_CHARS = 1_000_000;
 const MAX_CHAT_MESSAGES = 60;
 const MAX_PARTS_PER_MESSAGE = 200;
 const MAX_TOTAL_TEXT_CHARS = 60_000;

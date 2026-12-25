@@ -12,8 +12,16 @@ import { Markdown } from "./Markdown";
 import { MenuCards } from "./MenuCards";
 import { MenuFallback, shouldShowMenuFallback } from "./MenuFallback";
 import { ProfileDialog } from "./ProfileDialog";
-import { formatProfileLabel, type AuthUser } from "@/lib/auth";
-import { getSpeechRecognitionCtor, splitWakeWord, type SpeechRecognitionLike } from "@/lib/voice";
+import { formatProfileLabel, isTokenExpired, type AuthUser } from "@/lib/auth";
+import {
+  getSpeechRecognitionCtor,
+  getSpeechSynthesis,
+  pickSpeechVoice,
+  plainTextForSpeech,
+  speechLangForText,
+  splitWakeWord,
+  type SpeechRecognitionLike,
+} from "@/lib/voice";
 
 const STORAGE_TOKEN_KEY = "twiggy-token";
 const STORAGE_DEMO_KEY = "twiggy-demo";
@@ -99,11 +107,14 @@ export default function ChatApp() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isDemo, setIsDemo] = useState(false);
   const [checking, setChecking] = useState(true);
+  const [checkingNotice, setCheckingNotice] = useState("Checking your account...");
   const [authError, setAuthError] = useState("");
   const [authAttempt, setAuthAttempt] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
+    let retryTimer: number | null = null;
+    let controller: AbortController | null = null;
     // Legacy demo token from before real accounts existed is no longer used.
     window.localStorage.removeItem("twiggy-demo-token");
     const existing = window.localStorage.getItem(STORAGE_TOKEN_KEY);
@@ -112,21 +123,48 @@ export default function ChatApp() {
       setChecking(false);
       return;
     }
+    if (isTokenExpired(existing)) {
+      window.localStorage.removeItem(STORAGE_TOKEN_KEY);
+      window.localStorage.removeItem(STORAGE_DEMO_KEY);
+      setToken(null);
+      setUser(null);
+      setIsDemo(false);
+      setAuthError("");
+      setChecking(false);
+      return;
+    }
+
+    const MAX_AUTO_RETRIES = 3;
+    const REQUEST_TIMEOUT_MS = 15_000;
+    let attempt = 0;
     setChecking(true);
-    fetch(`${apiUrl}/api/me`, {
-      headers: { Authorization: `Bearer ${existing}` },
-      cache: "no-store",
-    })
-      .then(async (res) => {
-        if (res.status === 401 || res.status === 403) {
-          if (cancelled) return;
-          window.localStorage.removeItem(STORAGE_TOKEN_KEY);
-          window.localStorage.removeItem(STORAGE_DEMO_KEY);
-          setToken(null);
-          setUser(null);
-          setIsDemo(false);
-          setAuthError("");
-          setChecking(false);
+    setCheckingNotice("Checking your account...");
+    setAuthError("");
+
+    const clearSession = () => {
+      window.localStorage.removeItem(STORAGE_TOKEN_KEY);
+      window.localStorage.removeItem(STORAGE_DEMO_KEY);
+      setToken(null);
+      setUser(null);
+      setIsDemo(false);
+      setAuthError("");
+      setChecking(false);
+    };
+
+    const checkAccount = async () => {
+      if (cancelled) return;
+      controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller?.abort(), REQUEST_TIMEOUT_MS);
+      try {
+        const res = await fetch(`${apiUrl}/api/me`, {
+          headers: { Authorization: `Bearer ${existing}` },
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        window.clearTimeout(timeoutId);
+        if (cancelled) return;
+        if (res.status === 401 || res.status === 403 || res.status === 404) {
+          clearSession();
           return;
         }
         if (!res.ok) throw new Error(`Could not check your account (${res.status}).`);
@@ -138,14 +176,31 @@ export default function ChatApp() {
           setAuthError("");
           setChecking(false);
         }
-      })
-      .catch(() => {
+      } catch {
+        window.clearTimeout(timeoutId);
         if (cancelled) return;
-        setAuthError("Could not reach the account service. Check your connection and try again.");
-        setChecking(false);
-      });
+        attempt += 1;
+        if (attempt <= MAX_AUTO_RETRIES) {
+          setChecking(true);
+          setCheckingNotice(`Reconnecting to your account... (attempt ${attempt} of ${MAX_AUTO_RETRIES})`);
+          retryTimer = window.setTimeout(() => {
+            retryTimer = null;
+            void checkAccount();
+          }, Math.min(1500 * 2 ** (attempt - 1), 6000));
+        } else {
+          setChecking(false);
+          setAuthError(
+            "Could not reach the account service. Check your connection and try again, or sign in again if your session expired.",
+          );
+        }
+      }
+    };
+
+    void checkAccount();
     return () => {
       cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      controller?.abort();
     };
   }, [apiUrl, authAttempt]);
 
@@ -173,7 +228,7 @@ export default function ChatApp() {
           role="status"
           className="rounded-full border border-line bg-surface px-5 py-3 text-sm font-semibold text-muted shadow-card"
         >
-          Checking your account...
+          {checkingNotice}
         </p>
       </main>
     );
@@ -189,17 +244,35 @@ export default function ChatApp() {
             <p role="alert" className="mt-2 text-sm leading-6 text-muted">
               {authError}
             </p>
-            <button
-              type="button"
-              onClick={() => {
-                setAuthError("");
-                setChecking(true);
-                setAuthAttempt((value) => value + 1);
-              }}
-              className="mt-5 inline-flex min-h-11 items-center rounded-full bg-tomato px-6 py-2.5 text-sm font-bold text-white transition-colors hover:bg-tomato-dark"
-            >
-              Try again
-            </button>
+            <div className="mt-5 flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthError("");
+                  setChecking(true);
+                  setCheckingNotice("Checking your account...");
+                  setAuthAttempt((value) => value + 1);
+                }}
+                className="inline-flex min-h-11 items-center rounded-full bg-tomato px-6 py-2.5 text-sm font-bold text-white transition-colors hover:bg-tomato-dark"
+              >
+                Try again
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  window.localStorage.removeItem(STORAGE_TOKEN_KEY);
+                  window.localStorage.removeItem(STORAGE_DEMO_KEY);
+                  setToken(null);
+                  setUser(null);
+                  setIsDemo(false);
+                  setAuthError("");
+                  setChecking(false);
+                }}
+                className="inline-flex min-h-11 items-center rounded-full border border-line bg-app px-6 py-2.5 text-sm font-bold text-ink transition-colors hover:bg-tint"
+              >
+                Sign in again
+              </button>
+            </div>
           </section>
         </main>
       );
@@ -252,6 +325,11 @@ function OrderDesk({
   const wakeArmedRef = useRef(false);
   const finalizedUpToRef = useRef(-1);
   const restartTimerRef = useRef<number | null>(null);
+  const speechUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const speakingRef = useRef(false);
+  const speechGenerationRef = useRef(0);
+  const lastSpokenMessageIdRef = useRef<string | null>(null);
+  const messagesRef = useRef<UIMessage[]>([]);
 
   const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
 
@@ -259,6 +337,7 @@ function OrderDesk({
     return () => {
       voiceModeRef.current = false;
       if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
+      cancelSpeech();
       const recognition = recognitionRef.current;
       if (recognition) {
         recognition.onresult = null;
@@ -288,6 +367,7 @@ function OrderDesk({
     transport,
   });
 
+  messagesRef.current = messages;
   const statusRef = useRef(status);
   statusRef.current = status;
 
@@ -333,12 +413,107 @@ function OrderDesk({
     setListening(false);
   }
 
+  function latestAssistantMessage(): UIMessage | null {
+    const list = messagesRef.current;
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+      const message = list[index];
+      if (message?.role === "assistant") return message;
+    }
+    return null;
+  }
+
+  function assistantMessageText(message: UIMessage): string {
+    return message.parts
+      .filter((part) => part.type === "text")
+      .map((part) => part.text)
+      .join("\n")
+      .trim();
+  }
+
+  function cancelSpeech() {
+    const synth = getSpeechSynthesis();
+    const utterance = speechUtteranceRef.current;
+    speechUtteranceRef.current = null;
+    speechGenerationRef.current += 1;
+    speakingRef.current = false;
+    if (utterance) {
+      utterance.onstart = null;
+      utterance.onend = null;
+      utterance.onerror = null;
+    }
+    if (synth) {
+      try {
+        synth.cancel();
+      } catch {
+        // ignore speech synthesis cleanup errors
+      }
+    }
+  }
+
+  function finishSpeech(generation: number) {
+    if (generation !== speechGenerationRef.current) return;
+    const utterance = speechUtteranceRef.current;
+    if (utterance) {
+      utterance.onstart = null;
+      utterance.onend = null;
+      utterance.onerror = null;
+    }
+    speechUtteranceRef.current = null;
+    speechGenerationRef.current += 1;
+    speakingRef.current = false;
+    if (!voiceModeRef.current) return;
+    if (statusRef.current !== "ready") return;
+    if (!document.hidden) {
+      setVoiceNotice(wakeArmedRef.current ? "Listening for your order..." : 'Listening for "Twiggy"...');
+      scheduleWakeRestart(250);
+    }
+  }
+
+  /** Speak the latest assistant reply using the browser's built-in speech synthesis. */
+  function speakReply(text: string): boolean {
+    const synth = getSpeechSynthesis();
+    const clean = plainTextForSpeech(text);
+    if (!synth || !clean || typeof SpeechSynthesisUtterance === "undefined") return false;
+
+    cancelSpeech();
+    const generation = speechGenerationRef.current;
+    const utterance = new SpeechSynthesisUtterance(clean);
+    const lang = speechLangForText(clean);
+    utterance.lang = lang;
+    const voice = pickSpeechVoice(synth.getVoices(), lang);
+    if (voice) utterance.voice = voice;
+    utterance.rate = 1;
+    utterance.pitch = 1;
+
+    speechUtteranceRef.current = utterance;
+    speakingRef.current = true;
+    setVoiceNotice("Reading the reply aloud...");
+    utterance.onstart = () => {
+      if (generation !== speechGenerationRef.current || !speakingRef.current) return;
+      setVoiceNotice("Reading the reply aloud...");
+    };
+    utterance.onend = () => finishSpeech(generation);
+    utterance.onerror = () => finishSpeech(generation);
+
+    try {
+      synth.speak(utterance);
+      return true;
+    } catch {
+      if (generation === speechGenerationRef.current) {
+        speechUtteranceRef.current = null;
+        speechGenerationRef.current += 1;
+        speakingRef.current = false;
+      }
+      return false;
+    }
+  }
+
   function scheduleWakeRestart(delay = 400) {
     if (!voiceModeRef.current) return;
     if (restartTimerRef.current !== null) return;
     restartTimerRef.current = window.setTimeout(() => {
       restartTimerRef.current = null;
-      if (voiceModeRef.current && statusRef.current === "ready" && !document.hidden) {
+      if (voiceModeRef.current && statusRef.current === "ready" && !document.hidden && !speakingRef.current) {
         startWakeListening();
       }
     }, delay);
@@ -402,7 +577,7 @@ function OrderDesk({
   }
 
   function startWakeListening() {
-    if (!voiceModeRef.current || recognizingRef.current || document.hidden) return;
+    if (!voiceModeRef.current || recognizingRef.current || document.hidden || speakingRef.current) return;
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
       voiceModeRef.current = false;
@@ -441,6 +616,7 @@ function OrderDesk({
       const code = event.error ?? "unknown";
       if (code === "aborted" || code === "no-speech") return;
       pauseRecognition();
+      cancelSpeech();
       voiceModeRef.current = false;
       setVoiceMode(false);
       if (code === "not-allowed" || code === "service-not-allowed") {
@@ -476,6 +652,7 @@ function OrderDesk({
       voiceModeRef.current = false;
       setVoiceMode(false);
       setListening(false);
+      cancelSpeech();
       setVoiceNotice("Could not start listening. Tap the mic to try again.");
     }
   }
@@ -486,6 +663,7 @@ function OrderDesk({
       wakeArmedRef.current = false;
       setVoiceMode(false);
       pauseRecognition();
+      cancelSpeech();
       setVoiceNotice("");
       return;
     }
@@ -494,6 +672,9 @@ function OrderDesk({
       setVoiceNotice("Voice input is not supported in this browser. Use Chrome or Edge, or type your request.");
       return;
     }
+    cancelSpeech();
+    // Never read older history aloud when voice mode is turned on; only new replies are spoken.
+    lastSpokenMessageIdRef.current = latestAssistantMessage()?.id ?? null;
     voiceModeRef.current = true;
     wakeArmedRef.current = false;
     setVoiceMode(true);
@@ -504,11 +685,22 @@ function OrderDesk({
   useEffect(() => {
     if (!voiceMode || !token) return;
     if (status === "ready") {
+      const latest = latestAssistantMessage();
+      if (latest && latest.id !== lastSpokenMessageIdRef.current) {
+        lastSpokenMessageIdRef.current = latest.id;
+        const replyText = assistantMessageText(latest);
+        if (replyText && speakReply(replyText)) return;
+      }
+      if (speakingRef.current) {
+        setVoiceNotice("Reading the reply aloud...");
+        return;
+      }
       if (!recognizingRef.current) {
         setVoiceNotice(wakeArmedRef.current ? "Listening for your order..." : 'Listening for "Twiggy"...');
         scheduleWakeRestart(150);
       }
     } else {
+      cancelSpeech();
       pauseRecognition();
       setVoiceNotice("Genie is replying. Listening resumes when the answer is ready...");
     }
@@ -520,7 +712,10 @@ function OrderDesk({
     const onVisibilityChange = () => {
       if (document.hidden) {
         pauseRecognition();
-      } else if (voiceModeRef.current && statusRef.current === "ready") {
+      } else if (voiceModeRef.current && statusRef.current === "ready" && !speakingRef.current) {
+        if (!recognizingRef.current) {
+          setVoiceNotice(wakeArmedRef.current ? "Listening for your order..." : 'Listening for "Twiggy"...');
+        }
         scheduleWakeRestart(150);
       }
     };

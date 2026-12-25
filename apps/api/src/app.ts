@@ -32,11 +32,11 @@ export function createApp(): express.Express {
       methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     })
   );
-  app.use(express.json({ limit: "100kb" }));
+  app.use(express.json({ limit: config.bodyLimit }));
   // Tolerate JSON bodies sent without a JSON Content-Type (e.g. `curl -X POST url -d '{...}'`,
   // which defaults to application/x-www-form-urlencoded). This keeps the documented curl
   // example working without requiring -H "Content-Type: application/json".
-  app.use(express.text({ type: ["application/x-www-form-urlencoded", "text/plain"], limit: "100kb" }));
+  app.use(express.text({ type: ["application/x-www-form-urlencoded", "text/plain"], limit: config.bodyLimit }));
   app.use((req, _res, next) => {
     if (typeof req.body === "string") {
       const raw = req.body.trim();

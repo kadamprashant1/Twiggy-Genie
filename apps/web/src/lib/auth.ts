@@ -76,3 +76,18 @@ export function formatProfileTags(user: AuthUser): string[] {
 export function formatProfileLabel(user: AuthUser): string {
   return formatProfileTags(user).join(" · ");
 }
+
+/** Best-effort local check so an already-expired JWT goes straight to sign-in without a network round trip. */
+export function isTokenExpired(token: string): boolean {
+  const encoded = token.split(".")[1];
+  if (!encoded) return true;
+  try {
+    const base64 = encoded.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const payload = JSON.parse(atob(padded)) as { exp?: unknown };
+    if (typeof payload.exp !== "number") return false;
+    return payload.exp * 1000 <= Date.now();
+  } catch {
+    return true;
+  }
+}

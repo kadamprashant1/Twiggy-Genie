@@ -45,6 +45,44 @@ export function getSpeechRecognitionCtor(): SpeechRecognitionConstructor | null 
   return scope.SpeechRecognition ?? scope.webkitSpeechRecognition ?? null;
 }
 
+export function getSpeechSynthesis(): SpeechSynthesis | null {
+  if (typeof window === "undefined") return null;
+  if (!("speechSynthesis" in window)) return null;
+  return window.speechSynthesis ?? null;
+}
+
+export function speechLangForText(text: string): string {
+  return /[\u0900-\u097F]/.test(text) ? "hi-IN" : "en-IN";
+}
+
+export function pickSpeechVoice(voices: SpeechSynthesisVoice[], lang: string): SpeechSynthesisVoice | null {
+  const wanted = lang.toLowerCase();
+  return (
+    voices.find((voice) => voice.lang.toLowerCase() === wanted) ??
+    voices.find((voice) => voice.lang.toLowerCase().startsWith(`${wanted.split("-")[0]}-`)) ??
+    voices.find((voice) => voice.lang.toLowerCase().startsWith(wanted.split("-")[0])) ??
+    null
+  );
+}
+
+/** Convert assistant Markdown into plain sentences that browser speech synthesis can read naturally. */
+export function plainTextForSpeech(markdown: string): string {
+  return markdown
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/^\s{0,3}#{1,6}\s+/gm, "")
+    .replace(/^\s{0,3}>\s?/gm, "")
+    .replace(/^\s*[-*+]\s+/gm, "")
+    .replace(/^\s*\d+[.)]\s+/gm, "")
+    .replace(/(\*\*|__)(.*?)\1/g, "$2")
+    .replace(/\*([^*\n]+)\*/g, "$1")
+    .replace(/~~(.*?)~~/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 const WAKE_WORD_PATTERN =
   /(?:^|[^\p{L}\p{N}])(?:hey\s+|अरे\s+)?(?:twiggy|twigi|twi[\s-]?gi|ट्विगी|ट्विग्गी)(?=$|[^\p{L}\p{N}])/iu;
 

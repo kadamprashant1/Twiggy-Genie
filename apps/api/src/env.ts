@@ -43,6 +43,14 @@ function intEnv(name: string, fallback: number, min = 0, max = Number.MAX_SAFE_I
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 
+function parseBodyLimit(): string {
+  const raw = process.env.BODY_LIMIT?.trim() || "1mb";
+  if (!/^\d+(?:b|kb|mb)$/i.test(raw)) {
+    throw new Error(`BODY_LIMIT must look like 100kb or 1mb (got "${process.env.BODY_LIMIT}").`);
+  }
+  return raw;
+}
+
 function parseTrustProxy(): boolean | number {
   const raw = process.env.TRUST_PROXY?.trim().toLowerCase();
   if (!raw) return process.env.NODE_ENV === "production" ? 1 : false;
@@ -66,6 +74,8 @@ export const config = {
   port: intEnv("PORT", 3001, 1, 65535),
   corsOrigin: process.env.CORS_ORIGIN?.trim() || "*",
   trustProxy: parseTrustProxy(),
+  // Maximum raw request body size for JSON/text requests (Express body-parser syntax).
+  bodyLimit: parseBodyLimit(),
 
   // Extra gate for POST /api/eval/token. Empty = endpoint open (rate limiting still applies).
   evalTokenSecret: process.env.EVAL_TOKEN_SECRET?.trim() || "",
