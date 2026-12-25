@@ -15,6 +15,13 @@ import { ProfileDialog } from "./ProfileDialog";
 import { formatProfileLabel, isTokenExpired, type AuthUser } from "@/lib/auth";
 import { redactSensitiveOutput, trimMessagesForContext } from "@/lib/chat-guardrails";
 import {
+  buildMealSuggestions,
+  fetchWeather,
+  istHour,
+  timeSlotForHour,
+  type WeatherInfo,
+} from "@/lib/meal-suggestions";
+import {
   getSpeechRecognitionCtor,
   getSpeechSynthesis,
   pickSpeechVoice,
@@ -316,6 +323,8 @@ function OrderDesk({
   const [voiceMode, setVoiceMode] = useState(false);
   const [listening, setListening] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState("");
+  const [weather, setWeather] = useState<WeatherInfo | null>(null);
+  const [suggestionClock, setSuggestionClock] = useState(() => Date.now());
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -333,6 +342,36 @@ function OrderDesk({
   const messagesRef = useRef<UIMessage[]>([]);
 
   const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
+
+  useEffect(() => {
+    const lat = user.lat;
+    const lng = user.lng;
+    if (typeof lat !== "number" || typeof lng !== "number" || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+      setWeather(null);
+      return;
+    }
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 5000);
+    let active = true;
+    fetchWeather(lat, lng, controller.signal)
+      .then((next) => {
+        if (active) setWeather(next);
+      })
+      .catch(() => {
+        if (active) setWeather(null);
+      })
+      .finally(() => window.clearTimeout(timeout));
+    return () => {
+      active = false;
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [user.lat, user.lng]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setSuggestionClock(Date.now()), 5 * 60 * 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -823,11 +862,14 @@ function OrderDesk({
   const composerButtonDisabled =
     !token || (composerHasText ? status !== "ready" : !voiceMode && status !== "ready");
   const profileTags = profile.split(" · ").filter(Boolean);
-  const quickPicks = [
-    "Spicy veg under ₹300",
-    "Jain meal under ₹500",
-    "Veg lunch in 30 minutes",
-  ];
+  const mealSuggestions = useMemo(() => {
+    const slot = timeSlotForHour(istHour(new Date(suggestionClock)));
+    return buildMealSuggestions(
+      { diet: user.diet, allergens: user.allergens, budget: user.budget },
+      slot,
+      weather,
+    );
+  }, [user.diet, user.allergens, user.budget, weather, suggestionClock]);
 
   return (
     <main className="app-desk flex min-h-screen flex-col text-ink lg:h-screen lg:overflow-hidden">
@@ -964,9 +1006,9 @@ function OrderDesk({
                   >
                     Try a sample order
                   </button>
-                  <p className="mt-5 text-xs font-semibold text-muted">Or start with one of these</p>
+                  <p className="mt-5 text-xs font-semibold text-muted">{mealSuggestions.heading}</p>
                   <div className="mt-2 grid gap-2 sm:grid-cols-3">
-                    {quickPicks.map((pick) => (
+                    {mealSuggestions.picks.map((pick) => (
                       <button
                         key={pick}
                         type="button"
