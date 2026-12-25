@@ -32,9 +32,11 @@ type Cart = {
 };
 
 export const CartPanel = memo(function CartPanel({
+  apiUrl,
   token,
   refreshKey,
 }: {
+  apiUrl: string;
   token: string | null;
   refreshKey: number;
 }) {
@@ -43,8 +45,6 @@ export const CartPanel = memo(function CartPanel({
   const [error, setError] = useState("");
   const [actionError, setActionError] = useState("");
   const [removingId, setRemovingId] = useState<string | null>(null);
-
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
 
   const refresh = useCallback(async () => {
     if (!token) return;

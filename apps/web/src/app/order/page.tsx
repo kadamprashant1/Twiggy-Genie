@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import OrderTracking from "@/components/OrderTracking";
+import { getServerApiUrl } from "@/lib/server-api-url";
 
 export const metadata: Metadata = {
   title: "Order tracking | Twiggy Genie",
@@ -7,5 +8,5 @@ export const metadata: Metadata = {
 };
 
 export default function OrderTrackingPage() {
-  return <OrderTracking />;
+  return <OrderTracking apiUrl={getServerApiUrl()} />;
 }

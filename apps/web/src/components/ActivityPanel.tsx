@@ -38,17 +38,17 @@ function dotTone(action: string): string {
 }
 
 export const ActivityPanel = memo(function ActivityPanel({
+  apiUrl,
   token,
   refreshKey,
 }: {
+  apiUrl: string;
   token: string | null;
   refreshKey: number;
 }) {
   const [logs, setLogs] = useState<ActivityEntry[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
 
   const refresh = useCallback(async () => {
     if (!token) return;

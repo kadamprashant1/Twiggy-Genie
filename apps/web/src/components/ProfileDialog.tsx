@@ -13,12 +13,14 @@ const fieldClass =
   "w-full rounded-2xl border border-field bg-app px-3.5 py-2.5 text-sm text-ink placeholder:text-muted";
 
 export function ProfileDialog({
+  apiUrl,
   token,
   user,
   variant = "profile",
   onClose,
   onUpdated,
 }: {
+  apiUrl: string;
   token: string;
   user: AuthUser;
   variant?: "profile" | "settings";
@@ -33,8 +35,6 @@ export function ProfileDialog({
   const [budget, setBudget] = useState(String(user.budget));
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
-
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
 
   useEffect(() => {
     const id = variant === "settings" ? "profile-city" : "profile-name";

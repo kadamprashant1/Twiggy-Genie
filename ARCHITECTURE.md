@@ -191,7 +191,7 @@ sequenceDiagram
 ## Deployment topology
 
 - **API + MCP:** Render service `https://twiggy-genie-3x29.onrender.com` (Express + MCP on `POST /mcp`) using Supabase PostgreSQL via `DATABASE_URL`. Deploy guide: `docs/deploy-mcp.md`; verify with `npm run verify:mcp -- https://<api-url>`.
-- **Web:** Next.js app in `apps/web`, deployed separately (Vercel recommended); env `API_URL`, `NEXT_PUBLIC_API_URL`, `OPENROUTER_API_KEY` (or `GOOGLE_GENERATIVE_AI_API_KEY`), optional `OPENROUTER_MODEL`. Vercel project root directory must be `apps/web`.
+- **Web:** Next.js app in `apps/web`, deployed separately (Vercel recommended); env `API_URL` (server-only; passed to client components as a prop), `OPENROUTER_API_KEY` (or `GOOGLE_GENERATIVE_AI_API_KEY`), optional `OPENROUTER_MODEL`. Vercel project root directory must be `apps/web`.
 - **Local:** `docs/run-locally.md` — API on `:3001`, web on `:3000`, Docker/Supabase Postgres, MCP at `http://localhost:3001/mcp`.
 
 ## Key files

@@ -109,8 +109,8 @@ function SignOutIcon() {
   );
 }
 
-export default function ChatApp() {
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
+export default function ChatApp({ apiUrl: suppliedApiUrl }: { apiUrl?: string } = {}) {
+  const apiUrl = (suppliedApiUrl || "http://localhost:3001").replace(/\/+$/, "");
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isDemo, setIsDemo] = useState(false);
@@ -285,12 +285,13 @@ export default function ChatApp() {
         </main>
       );
     }
-    return <AuthScreen onAuthenticated={handleAuthenticated} />;
+    return <AuthScreen apiUrl={apiUrl} onAuthenticated={handleAuthenticated} />;
   }
 
   return (
     <OrderDesk
       key={token}
+      apiUrl={apiUrl}
       token={token}
       user={user}
       isDemo={isDemo}
@@ -301,12 +302,14 @@ export default function ChatApp() {
 }
 
 function OrderDesk({
+  apiUrl,
   token,
   user,
   isDemo,
   onSignOut,
   onUserUpdated,
 }: {
+  apiUrl: string;
   token: string;
   user: AuthUser;
   isDemo: boolean;
@@ -340,8 +343,6 @@ function OrderDesk({
   const speechGenerationRef = useRef(0);
   const lastSpokenMessageIdRef = useRef<string | null>(null);
   const messagesRef = useRef<UIMessage[]>([]);
-
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
 
   useEffect(() => {
     const lat = user.lat;
@@ -1200,7 +1201,7 @@ function OrderDesk({
         </section>
 
         <div className="flex w-full flex-col lg:min-h-0 lg:w-[360px] lg:shrink-0">
-          <CartPanel token={token} refreshKey={refreshKey} />
+          <CartPanel apiUrl={apiUrl} token={token} refreshKey={refreshKey} />
         </div>
       </div>
 
@@ -1212,6 +1213,7 @@ function OrderDesk({
 
       {profileDialog ? (
         <ProfileDialog
+          apiUrl={apiUrl}
           token={token}
           user={user}
           variant={profileDialog}

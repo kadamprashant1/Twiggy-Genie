@@ -11,8 +11,10 @@ type Mode = "login" | "signup";
 type Busy = "login" | "signup" | "demo" | null;
 
 export function AuthScreen({
+  apiUrl,
   onAuthenticated,
 }: {
+  apiUrl: string;
   onAuthenticated: (token: string, user: AuthUser, isDemo: boolean) => void;
 }) {
   const [mode, setMode] = useState<Mode>("login");
@@ -25,8 +27,6 @@ export function AuthScreen({
   const [budget, setBudget] = useState("500");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<Busy>(null);
-
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
 
   async function readError(response: Response, fallback: string): Promise<string> {
     const data = (await response.json().catch(() => ({}))) as { message?: string; error?: string };

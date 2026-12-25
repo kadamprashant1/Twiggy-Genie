@@ -182,8 +182,7 @@ function OrderMeta({ order }: { order: Order }) {
   );
 }
 
-export default function OrderTracking() {
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
+export default function OrderTracking({ apiUrl }: { apiUrl: string }) {
   const [stage, setStage] = useState<PageStage>("loading");
   const [error, setError] = useState("");
   const [cart, setCart] = useState<CartSummary | null>(null);
