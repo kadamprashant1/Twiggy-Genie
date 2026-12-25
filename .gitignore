@@ -41,7 +41,6 @@ temp/
 *.db
 *.dump
 pgdata/
-data/
 
 # ---- IDE / editors ----
 .vscode/*
