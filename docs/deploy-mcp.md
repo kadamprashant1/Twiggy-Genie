@@ -236,6 +236,7 @@ Save; Render restarts automatically. Open the Vercel site, ask Genie for a dish,
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | Build fails with `TS2305: Module '"@prisma/client"' has no exported member` | Prisma client not generated before `tsc` | Build command must be `npm install && npm run build` from the **repo root**; the API build script already runs `prisma generate` first |
+| Deploy crashes with `Missing .../data/cities.json` | The derived `cities.json` is not in the deployed checkout (or the build skipped the root `build` script that runs `data:prepare`) | Commit `data/cities.json`, keep Render Build Command as `npm install && npm run build`, and push the latest API changes; `lib/cities.ts` also derives city centroids from the tracked `data/restaurants.json` when `cities.json` is absent |
 | Service crashes at start: `Missing JWT_SECRET` or `Missing DATABASE_URL` | Env var missing/typo | Add it under Render → Environment, then Manual Deploy / restart |
 | Render deploy cannot reach Supabase / `P1001` or timeout | Direct Supabase host is IPv6-only; Render outbound may be IPv4 | Use the **Session pooler** host (`*.pooler.supabase.com:5432`) and `?sslmode=require&uselibpqcompat=true` |
 | `SELF_SIGNED_CERT_IN_CHAIN` when connecting through the pooler | Supabase pooler uses a self-signed certificate chain; newer `pg` treats `sslmode=require` as verify-full | Add `uselibpqcompat=true` next to `sslmode=require` (TLS stays on, CA chain is not verified), or install Supabase's CA cert and use `sslmode=verify-full` |

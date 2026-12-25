@@ -88,8 +88,20 @@ async function main() {
   const restaurants = Array.isArray(searchRes.data) ? searchRes.data : [];
   const dishes = restaurants.flatMap((r) => r.dishes.map((d) => ({ ...d, restaurantId: r.id, restaurantName: r.name })));
   const safe = dishes.find((d) => d.diet !== "NONVEG" && !d.allergens.includes("peanut") && d.price <= 150);
-  const unsafe = dishes.find((d) => d.diet !== "NONVEG" && d.allergens.includes("peanut"));
+
+  // tokenA's menu/search now hides restricted dishes, so use a separate unrestricted fixture
+  // user to obtain a peanut dish id for the guardrail-block assertion below.
+  const fixtureToken = await makeUser({ diet: "nonveg", allergens: [], city: "Mumbai", budget: 1000 });
+  const fixtureSearchRes = await req("GET", "/restaurants?city=Mumbai&limit=50", fixtureToken);
+  const fixtureRestaurants = Array.isArray(fixtureSearchRes.data) ? fixtureSearchRes.data : [];
+  const fixtureDishes = fixtureRestaurants.flatMap((r) => r.dishes.map((d) => ({ ...d, restaurantId: r.id, restaurantName: r.name })));
+  const unsafe = fixtureDishes.find((d) => d.diet !== "NONVEG" && d.allergens.includes("peanut"));
   check("fixtures found (safe + allergen dish)", Boolean(safe && unsafe), `safe=${safe?.name} unsafe=${unsafe?.name}`);
+  check(
+    "tokenA search excludes dishes violating saved diet/allergens",
+    restaurants.every((r) => r.dishes.every((d) => ["VEG", "JAIN"].includes(d.diet) && !d.allergens.includes("peanut"))),
+    `dishes=${dishes.length}`
+  );
 
   // REST add → CART_ITEM_ADDED source REST
   const addRes = await req("POST", "/cart/items", tokenA, { dishId: safe.id, quantity: 1 });

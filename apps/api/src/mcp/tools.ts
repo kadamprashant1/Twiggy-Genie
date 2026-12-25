@@ -72,8 +72,7 @@ export async function searchRestaurantsTool(
 }
 
 export async function getMenuTool(userId: string, restaurantId: string): Promise<MenuResult> {
-  void userId; // menu reads are public catalog data; userId kept for a uniform tool signature
-  const menu = await getMenu(restaurantId);
+  const menu = await getMenu(userId, restaurantId);
   return { ...menu, description: labelUntrustedDescription(menu.description) };
 }
 

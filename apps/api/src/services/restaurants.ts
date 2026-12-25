@@ -4,6 +4,7 @@ import { prisma } from "../db.js";
 import { estimateEta } from "../lib/eta.js";
 import { HttpError } from "../lib/http-error.js";
 import { resolveCity } from "../lib/cities.js";
+import { findAllergenConflict, isDishCompatibleWithDiet } from "./cart.js";
 
 export interface DishDto {
   id: string;
@@ -89,10 +90,22 @@ export interface RestaurantSearchResult extends RestaurantDto {
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 50;
 
+/** A dish is visible only when it passes the user's saved diet, allergen and per-dish budget rules. */
+function isDishVisibleToUser(
+  user: { diet: Diet; allergens: string[]; budget: number },
+  dish: Dish
+): boolean {
+  if (!isDishCompatibleWithDiet(user.diet, dish)) return false;
+  if (findAllergenConflict(user.allergens, dish.allergens)) return false;
+  return dish.price <= user.budget;
+}
+
 /**
  * Search open restaurants with dish-level filters.
  * The same dish filters are applied to the top-level `where.dishes.some` AND to the
  * `include.dishes.where`, so the returned arrays only contain matching dishes.
+ * Every result is additionally filtered against the authenticated user's saved
+ * diet, allergens and budget so restricted dishes never appear in menu cards.
  */
 export async function searchRestaurants(
   userId: string,
@@ -137,8 +150,9 @@ export async function searchRestaurants(
     // Array `has` in Prisma is exact-match; compare case-insensitively in JS.
     if (cuisineWanted && !r.cuisine.some((c) => c.toLowerCase() === cuisineWanted)) continue;
 
-    const dishes = r.dishes.map(toDishDto);
-    const minPrep = dishes.length > 0 ? Math.min(...dishes.map((d) => d.prepTimeMin)) : 20;
+    const dishes = r.dishes.filter((dish) => isDishVisibleToUser(user, dish)).map(toDishDto);
+    if (dishes.length === 0) continue;
+    const minPrep = Math.min(...dishes.map((d) => d.prepTimeMin));
     const etaMinutes = hasLocation
       ? estimateEta(r, { lat: user.lat as number, lng: user.lng as number }, minPrep)
       : 0;
@@ -148,7 +162,7 @@ export async function searchRestaurants(
     results.push({
       ...toRestaurantDto(r),
       etaMinutes,
-      minPrice: dishes.length > 0 ? Math.min(...dishes.map((d) => d.price)) : null,
+      minPrice: Math.min(...dishes.map((d) => d.price)),
       dishCount: dishes.length,
       dishes,
     });
@@ -163,16 +177,22 @@ export interface MenuResult extends RestaurantDto {
   dishes: DishDto[];
 }
 
-export async function getMenu(restaurantId: string): Promise<MenuResult> {
-  const restaurant = await prisma.restaurant.findUnique({
-    where: { id: restaurantId },
-    include: {
-      dishes: { orderBy: [{ rating: "desc" }, { price: "asc" }] },
-    },
-  });
+export async function getMenu(userId: string, restaurantId: string): Promise<MenuResult> {
+  const [user, restaurant] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId } }),
+    prisma.restaurant.findUnique({
+      where: { id: restaurantId },
+      include: {
+        dishes: { orderBy: [{ rating: "desc" }, { price: "asc" }] },
+      },
+    }),
+  ]);
+  if (!user) throw new HttpError(404, "user_not_found", "User not found.");
   if (!restaurant) {
     throw new HttpError(404, "restaurant_not_found", `No restaurant with id ${restaurantId}.`);
   }
   const { dishes, ...rest } = restaurant;
-  return { ...toRestaurantDto(rest), dishes: dishes.map(toDishDto) };
+  // Never surface dishes that violate the user's saved diet, allergens or budget.
+  const visibleDishes = dishes.filter((dish) => isDishVisibleToUser(user, dish));
+  return { ...toRestaurantDto(rest), dishes: visibleDishes.map(toDishDto) };
 }

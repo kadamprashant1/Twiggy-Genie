@@ -34,10 +34,25 @@ if (!demoEnabled) {
   process.exit(0);
 }
 
-const cities = JSON.parse(fs.readFileSync(path.join(process.cwd(), "data", "cities.json"), "utf8"));
-const city = cities.Mumbai;
+const dataDir = path.join(process.cwd(), "data");
+const citiesPath = path.join(dataDir, "cities.json");
+const restaurantsPath = path.join(dataDir, "restaurants.json");
+let city;
+if (fs.existsSync(citiesPath)) {
+  const cities = JSON.parse(fs.readFileSync(citiesPath, "utf8"));
+  city = cities.Mumbai;
+} else if (fs.existsSync(restaurantsPath)) {
+  const restaurants = JSON.parse(fs.readFileSync(restaurantsPath, "utf8"));
+  const mumbai = restaurants.filter((r) => r && r.city === "Mumbai" && typeof r.lat === "number" && typeof r.lng === "number");
+  if (mumbai.length > 0) {
+    city = {
+      lat: Number((mumbai.reduce((sum, r) => sum + r.lat, 0) / mumbai.length).toFixed(5)),
+      lng: Number((mumbai.reduce((sum, r) => sum + r.lng, 0) / mumbai.length).toFixed(5)),
+    };
+  }
+}
 if (!city) {
-  console.error("Mumbai missing from data/cities.json");
+  console.error("Mumbai missing from data/cities.json and could not be derived from data/restaurants.json");
   process.exit(1);
 }
 

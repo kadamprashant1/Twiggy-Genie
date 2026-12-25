@@ -16,7 +16,7 @@
     "db:seed": "npm run seed -w @twiggy/db && node scripts/ensure-hackathon-user.mjs",
     "db:ensure-hackathon": "node scripts/ensure-hackathon-user.mjs",
     "dev:api": "npm run dev -w @twiggy/api",
-    "build": "npm run db:generate && npm run build -w @twiggy/api",
+    "build": "npm run data:prepare && npm run db:generate && npm run build -w @twiggy/api",
     "build:web": "npm run build -w web",
     "start": "npm run start -w @twiggy/api",
     "smoke": "node scripts/smoke-test.mjs",

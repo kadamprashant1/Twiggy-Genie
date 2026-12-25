@@ -31,17 +31,17 @@ router.get("/restaurants", requireAuth, async (req, res) => {
   res.json(results);
 });
 
-// GET /restaurants/:id/menu — full menu with diet/allergen/spice info per dish
+// GET /restaurants/:id/menu — menu filtered to dishes safe for this user (diet/allergens/budget)
 router.get("/restaurants/:id/menu", requireAuth, async (req, res) => {
   const id = parseWith(numericId, req.params.id);
-  const menu = await getMenu(id);
+  const menu = await getMenu(getUserId(req), id);
   res.json(menu);
 });
 
-// GET /restaurants/:id — restaurant details + full menu
+// GET /restaurants/:id — restaurant details + user-filtered menu
 router.get("/restaurants/:id", requireAuth, async (req, res) => {
   const id = parseWith(numericId, req.params.id);
-  const menu = await getMenu(id);
+  const menu = await getMenu(getUserId(req), id);
   res.json(menu);
 });
 

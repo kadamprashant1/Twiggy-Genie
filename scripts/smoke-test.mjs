@@ -255,10 +255,28 @@ async function main() {
   const searchBadCity = await api("GET", "/restaurants?city=Atlantis", { token });
   check("search unknown city → 400 unknown_city", searchBadCity.status === 400 && searchBadCity.body?.error === "unknown_city", searchBadCity.body);
 
+  const profileSearch = await api("GET", "/restaurants?city=Mumbai&limit=50", { token });
+  const profileDishes = Array.isArray(profileSearch.body) ? profileSearch.body.flatMap((r) => r.dishes ?? []) : [];
+  const profileDishAllowed = (d) =>
+    ["VEG", "JAIN"].includes(d.diet) && !(d.allergens ?? []).some((a) => String(a).toLowerCase() === "peanut") && d.price <= 500;
+  check(
+    "search hides dishes violating the user's saved diet, allergens and budget",
+    profileSearch.status === 200 &&
+      Array.isArray(profileSearch.body) &&
+      profileDishes.length > 0 &&
+      profileSearch.body.every((r) => Array.isArray(r.dishes) && r.dishes.length > 0 && r.dishes.every(profileDishAllowed)),
+    profileSearch.status
+  );
+
   const menu = await api("GET", `/restaurants/${fx.safeVeg.restaurantId}/menu`, { token });
   check(
     "GET /restaurants/:id/menu returns restaurant + dishes",
     menu.status === 200 && menu.body?.id === fx.safeVeg.restaurantId && Array.isArray(menu.body?.dishes) && menu.body.dishes.length > 0,
+    menu.status
+  );
+  check(
+    "menu hides dishes violating the user's saved diet, allergens and budget",
+    menu.status === 200 && Array.isArray(menu.body?.dishes) && menu.body.dishes.every(profileDishAllowed),
     menu.status
   );
 
