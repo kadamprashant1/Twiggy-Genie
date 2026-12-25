@@ -4,6 +4,7 @@ import { Router, type Request, type Response } from "express";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { extractBearerToken, verifyToken } from "../lib/auth.js";
 import { createMcpServer } from "../mcp/server.js";
+import { runWithActivitySource } from "../services/activity.js";
 
 const router = Router();
 
@@ -51,8 +52,11 @@ router.post("/mcp", async (req, res) => {
 
   try {
     await server.connect(transport);
-    // req.body was already parsed by express.json() at the app level.
-    await transport.handleRequest(req, res, req.body);
+    // req.body was already parsed by express.json() at the app level. Run the whole MCP
+    // request inside the MCP activity source so tool-driven cart/order logs say source=MCP.
+    await runWithActivitySource("MCP", async () => {
+      await transport.handleRequest(req, res, req.body);
+    });
   } catch (err) {
     console.error("[mcp] request handling error:", err instanceof Error ? err.message : String(err));
     cleanup();

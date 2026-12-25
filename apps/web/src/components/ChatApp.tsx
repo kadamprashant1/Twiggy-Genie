@@ -1,113 +1,279 @@
 "use client";
 
+import Link from "next/link";
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport, type UIMessage } from "ai/ui";
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EMPTY_MENU_SELECTION, getMenuSelectionForMessage, type MenuSelection } from "@/lib/chat-menu";
 import { CartPanel } from "./CartPanel";
+import { AuthScreen } from "./AuthScreen";
 import { CookingLoader } from "./CookingLoader";
 import { Markdown } from "./Markdown";
 import { MenuCards } from "./MenuCards";
 import { MenuFallback, shouldShowMenuFallback } from "./MenuFallback";
+import { ProfileDialog } from "./ProfileDialog";
+import { formatProfileLabel, type AuthUser } from "@/lib/auth";
+import { getSpeechRecognitionCtor, splitWakeWord, type SpeechRecognitionLike } from "@/lib/voice";
+
+const STORAGE_TOKEN_KEY = "twiggy-token";
+const STORAGE_DEMO_KEY = "twiggy-demo";
+
+function UserIcon({ className = "h-4 w-4" }: { className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      className={className}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <circle cx="12" cy="8" r="4" />
+      <path d="M4 21a8 8 0 0 1 16 0" />
+    </svg>
+  );
+}
+
+function OrdersIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      className="h-4 w-4 text-muted"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M6 3h12v18l-3-2-3 2-3-2-3 2Z" />
+      <path d="M9 8h6M9 12h6M9 16h3" />
+    </svg>
+  );
+}
+
+function SettingsIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      className="h-4 w-4 text-muted"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M4 6h16M4 12h16M4 18h16" />
+      <circle cx="9" cy="6" r="2.2" fill="var(--surface)" />
+      <circle cx="15" cy="12" r="2.2" fill="var(--surface)" />
+      <circle cx="7" cy="18" r="2.2" fill="var(--surface)" />
+    </svg>
+  );
+}
+
+function SignOutIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      className="h-4 w-4 text-tomato"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M10 17l5-5-5-5" />
+      <path d="M15 12H3" />
+      <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" />
+    </svg>
+  );
+}
 
 export default function ChatApp() {
+  const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
   const [token, setToken] = useState<string | null>(null);
-  const [profile, setProfile] = useState("");
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [isDemo, setIsDemo] = useState(false);
+  const [checking, setChecking] = useState(true);
   const [authError, setAuthError] = useState("");
+  const [authAttempt, setAuthAttempt] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    // Legacy demo token from before real accounts existed is no longer used.
+    window.localStorage.removeItem("twiggy-demo-token");
+    const existing = window.localStorage.getItem(STORAGE_TOKEN_KEY);
+    if (!existing) {
+      setAuthError("");
+      setChecking(false);
+      return;
+    }
+    setChecking(true);
+    fetch(`${apiUrl}/api/me`, {
+      headers: { Authorization: `Bearer ${existing}` },
+      cache: "no-store",
+    })
+      .then(async (res) => {
+        if (res.status === 401 || res.status === 403) {
+          if (cancelled) return;
+          window.localStorage.removeItem(STORAGE_TOKEN_KEY);
+          window.localStorage.removeItem(STORAGE_DEMO_KEY);
+          setToken(null);
+          setUser(null);
+          setIsDemo(false);
+          setAuthError("");
+          setChecking(false);
+          return;
+        }
+        if (!res.ok) throw new Error(`Could not check your account (${res.status}).`);
+        const profile = (await res.json()) as AuthUser;
+        if (!cancelled) {
+          setToken(existing);
+          setUser(profile);
+          setIsDemo(window.localStorage.getItem(STORAGE_DEMO_KEY) === "1");
+          setAuthError("");
+          setChecking(false);
+        }
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setAuthError("Could not reach the account service. Check your connection and try again.");
+        setChecking(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [apiUrl, authAttempt]);
+
+  const handleAuthenticated = useCallback((nextToken: string, nextUser: AuthUser, demo: boolean) => {
+    window.localStorage.setItem(STORAGE_TOKEN_KEY, nextToken);
+    if (demo) window.localStorage.setItem(STORAGE_DEMO_KEY, "1");
+    else window.localStorage.removeItem(STORAGE_DEMO_KEY);
+    setToken(nextToken);
+    setUser(nextUser);
+    setIsDemo(demo);
+  }, []);
+
+  const handleSignOut = useCallback(() => {
+    window.localStorage.removeItem(STORAGE_TOKEN_KEY);
+    window.localStorage.removeItem(STORAGE_DEMO_KEY);
+    setToken(null);
+    setUser(null);
+    setIsDemo(false);
+  }, []);
+
+  if (checking) {
+    return (
+      <main className="relative z-10 grid min-h-screen place-items-center px-4">
+        <p
+          role="status"
+          className="rounded-full border border-line bg-surface px-5 py-3 text-sm font-semibold text-muted shadow-card"
+        >
+          Checking your account...
+        </p>
+      </main>
+    );
+  }
+
+  if (!token || !user) {
+    if (authError) {
+      return (
+        <main className="relative z-10 grid min-h-screen place-items-center px-4">
+          <section className="w-full max-w-md rounded-3xl border border-line bg-surface p-6 text-center shadow-card">
+            <p className="text-xs font-extrabold text-tomato">Twiggy Genie</p>
+            <h1 className="mt-2 text-2xl font-extrabold tracking-tight text-ink">Could not check your account</h1>
+            <p role="alert" className="mt-2 text-sm leading-6 text-muted">
+              {authError}
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthError("");
+                setChecking(true);
+                setAuthAttempt((value) => value + 1);
+              }}
+              className="mt-5 inline-flex min-h-11 items-center rounded-full bg-tomato px-6 py-2.5 text-sm font-bold text-white transition-colors hover:bg-tomato-dark"
+            >
+              Try again
+            </button>
+          </section>
+        </main>
+      );
+    }
+    return <AuthScreen onAuthenticated={handleAuthenticated} />;
+  }
+
+  return (
+    <OrderDesk
+      key={token}
+      token={token}
+      user={user}
+      isDemo={isDemo}
+      onSignOut={handleSignOut}
+      onUserUpdated={setUser}
+    />
+  );
+}
+
+function OrderDesk({
+  token,
+  user,
+  isDemo,
+  onSignOut,
+  onUserUpdated,
+}: {
+  token: string;
+  user: AuthUser;
+  isDemo: boolean;
+  onSignOut: () => void;
+  onUserUpdated: (user: AuthUser) => void;
+}) {
+  const profile = formatProfileLabel(user);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [profileDialog, setProfileDialog] = useState<"profile" | "settings" | null>(null);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
+  const accountTriggerRef = useRef<HTMLButtonElement>(null);
   const [input, setInput] = useState("");
   const [refreshKey, setRefreshKey] = useState(0);
+  const [voiceMode, setVoiceMode] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState("");
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const fallbackSelections = useRef<Record<string, MenuSelection>>({});
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const recognizingRef = useRef(false);
+  const voiceModeRef = useRef(false);
+  const wakeArmedRef = useRef(false);
+  const finalizedUpToRef = useRef(-1);
+  const restartTimerRef = useRef<number | null>(null);
 
   const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001";
 
   useEffect(() => {
-    let cancelled = false;
-
-    async function loadProfile(jwt: string): Promise<string> {
-      try {
-        const res = await fetch(`${apiUrl}/api/me`, {
-          headers: { Authorization: `Bearer ${jwt}` },
-          cache: "no-store",
-        });
-        if (!res.ok) return "";
-        const user = (await res.json()) as {
-          city?: string;
-          diet?: string;
-          allergens?: string[];
-          budget?: number;
-        };
-        const dietLabel: Record<string, string> = {
-          VEG: "Vegetarian",
-          JAIN: "Jain",
-          VEGAN: "Vegan",
-          EGGETARIAN: "Eggetarian",
-          NONVEG: "Non-veg",
-        };
-        const tags = [
-          user.city,
-          user.diet ? dietLabel[user.diet] ?? user.diet : null,
-          user.allergens && user.allergens.length > 0 ? `No ${user.allergens.join(", ")}` : null,
-          typeof user.budget === "number" ? `Budget ₹${user.budget}` : null,
-        ].filter(Boolean);
-        return tags.join(" · ");
-      } catch {
-        return "";
-      }
-    }
-
-    async function mintDemoToken(): Promise<void> {
-      const response = await fetch(`${apiUrl}/api/eval/token`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          city: "Mumbai",
-          diet: "veg",
-          allergens: ["peanut"],
-          budget: 500,
-        }),
-      });
-      const data = (await response.json()) as { token?: string; error?: string };
-      if (!response.ok || !data.token) throw new Error(data.error ?? "Could not create demo user");
-      window.localStorage.setItem("twiggy-demo-token", data.token);
-      if (cancelled) return;
-      setToken(data.token);
-      const label = await loadProfile(data.token);
-      if (!cancelled && label) setProfile(label);
-    }
-
-    async function restoreOrCreate(): Promise<void> {
-      const existing = window.localStorage.getItem("twiggy-demo-token");
-      if (existing) {
-        // Validate the stored token; if the demo/eval user was deleted or expired, mint a new one.
-        try {
-          const res = await fetch(`${apiUrl}/api/me`, {
-            headers: { Authorization: `Bearer ${existing}` },
-            cache: "no-store",
-          });
-          if (res.ok) {
-            if (!cancelled) setToken(existing);
-            const label = await loadProfile(existing);
-            if (!cancelled && label) setProfile(label);
-            return;
-          }
-        } catch {
-          // Fall through to mint a fresh demo token.
-        }
-        window.localStorage.removeItem("twiggy-demo-token");
-      }
-      await mintDemoToken();
-    }
-
-    void restoreOrCreate().catch((error) => {
-      if (!cancelled) setAuthError(error instanceof Error ? error.message : "Could not create demo user");
-    });
     return () => {
-      cancelled = true;
+      voiceModeRef.current = false;
+      if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
+      const recognition = recognitionRef.current;
+      if (recognition) {
+        recognition.onresult = null;
+        recognition.onerror = null;
+        recognition.onend = null;
+        try {
+          recognition.abort();
+        } catch {
+          // ignore browser cleanup errors
+        }
+      }
+      recognizingRef.current = false;
+      recognitionRef.current = null;
     };
-  }, [apiUrl]);
+  }, []);
 
   const transport = useMemo(
     () =>
@@ -122,15 +288,270 @@ export default function ChatApp() {
     transport,
   });
 
+  const statusRef = useRef(status);
+  statusRef.current = status;
+
+  const sendText = useCallback(
+    async (raw: string) => {
+      const text = raw.trim();
+      if (!text || !token || status !== "ready") return;
+      wakeArmedRef.current = false;
+      stickToBottom.current = true;
+      setInput("");
+      await sendMessage({ text });
+      setRefreshKey((value) => value + 1);
+    },
+    [sendMessage, status, token],
+  );
+
+  const sendTextRef = useRef(sendText);
+  sendTextRef.current = sendText;
+
   async function submit(event: FormEvent) {
     event.preventDefault();
-    const text = input.trim();
-    if (!text || !token || status !== "ready") return;
-    stickToBottom.current = true;
-    setInput("");
-    await sendMessage({ text });
-    setRefreshKey((value) => value + 1);
+    await sendText(input);
   }
+
+  function pauseRecognition() {
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    const recognition = recognitionRef.current;
+    recognitionRef.current = null;
+    recognizingRef.current = false;
+    if (recognition) {
+      recognition.onresult = null;
+      recognition.onerror = null;
+      recognition.onend = null;
+      try {
+        recognition.stop();
+      } catch {
+        // ignore stop errors
+      }
+    }
+    setListening(false);
+  }
+
+  function scheduleWakeRestart(delay = 400) {
+    if (!voiceModeRef.current) return;
+    if (restartTimerRef.current !== null) return;
+    restartTimerRef.current = window.setTimeout(() => {
+      restartTimerRef.current = null;
+      if (voiceModeRef.current && statusRef.current === "ready" && !document.hidden) {
+        startWakeListening();
+      }
+    }, delay);
+  }
+
+  function sendWakeCommand(command: string) {
+    const text = command.trim();
+    if (!text) return;
+    if (statusRef.current !== "ready") {
+      setInput(text);
+      setVoiceNotice("Genie is replying. Your request is ready in the box.");
+      return;
+    }
+    wakeArmedRef.current = false;
+    pauseRecognition();
+    setVoiceNotice("Genie is replying. Listening resumes when the answer is ready...");
+    void sendTextRef.current(text);
+  }
+
+  function handleWakeTranscript(finalText: string, interimText: string) {
+    const final = finalText.trim();
+    const interim = interimText.trim();
+    if (!final && !interim) return;
+
+    if (!wakeArmedRef.current) {
+      const source = final || interim;
+      const { activated, command } = splitWakeWord(source);
+      if (!activated) return; // ignore ambient speech until the wake word is heard
+      if (command) {
+        setInput(command);
+        if (final) {
+          sendWakeCommand(command);
+        } else {
+          setVoiceNotice("Listening for your order...");
+        }
+        return;
+      }
+      setVoiceNotice("Listening for your order...");
+      if (final) {
+        wakeArmedRef.current = true;
+        setInput("");
+      }
+      return;
+    }
+
+    if (!final && interim) {
+      const partial = splitWakeWord(interim);
+      setInput(partial.activated && partial.command ? partial.command : interim);
+      return;
+    }
+    if (final) {
+      const parsed = splitWakeWord(final);
+      const command = parsed.activated ? parsed.command : final;
+      if (!command) {
+        setVoiceNotice("Listening for your order...");
+        return;
+      }
+      setInput(command);
+      sendWakeCommand(command);
+    }
+  }
+
+  function startWakeListening() {
+    if (!voiceModeRef.current || recognizingRef.current || document.hidden) return;
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      voiceModeRef.current = false;
+      setVoiceMode(false);
+      setVoiceNotice("Voice input is not supported in this browser. Use Chrome or Edge, or type your request.");
+      return;
+    }
+    const recognition = new Ctor();
+    recognition.lang = "en-IN";
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+    finalizedUpToRef.current = -1;
+
+    recognition.onresult = (event) => {
+      let finalText = "";
+      let interimText = "";
+      const startIndex = Math.max(event.resultIndex, 0);
+      for (let index = startIndex; index < event.results.length; index += 1) {
+        const result = event.results[index];
+        if (!result) continue;
+        const transcript = result[0]?.transcript ?? "";
+        if (result.isFinal) {
+          if (index > finalizedUpToRef.current) {
+            finalText += ` ${transcript}`;
+            finalizedUpToRef.current = index;
+          }
+        } else {
+          interimText += ` ${transcript}`;
+        }
+      }
+      handleWakeTranscript(finalText, interimText);
+    };
+
+    recognition.onerror = (event) => {
+      const code = event.error ?? "unknown";
+      if (code === "aborted" || code === "no-speech") return;
+      pauseRecognition();
+      voiceModeRef.current = false;
+      setVoiceMode(false);
+      if (code === "not-allowed" || code === "service-not-allowed") {
+        setVoiceNotice("Microphone permission was denied. Allow microphone access in your browser and try again.");
+      } else if (code === "network") {
+        setVoiceNotice("Listening stopped because browser speech had a network error. Tap the mic to try again.");
+      } else {
+        setVoiceNotice(`Voice input error (${code}). Tap the mic to try again.`);
+      }
+    };
+
+    recognition.onend = () => {
+      recognizingRef.current = false;
+      recognitionRef.current = null;
+      setListening(false);
+      if (!voiceModeRef.current) return;
+      if (statusRef.current !== "ready") {
+        setVoiceNotice("Genie is replying. Listening resumes when the answer is ready...");
+        return;
+      }
+      if (document.hidden) return;
+      scheduleWakeRestart(400);
+    };
+
+    try {
+      recognitionRef.current = recognition;
+      recognizingRef.current = true;
+      recognition.start();
+      setListening(true);
+    } catch {
+      recognizingRef.current = false;
+      recognitionRef.current = null;
+      voiceModeRef.current = false;
+      setVoiceMode(false);
+      setListening(false);
+      setVoiceNotice("Could not start listening. Tap the mic to try again.");
+    }
+  }
+
+  function toggleVoiceMode() {
+    if (voiceModeRef.current) {
+      voiceModeRef.current = false;
+      wakeArmedRef.current = false;
+      setVoiceMode(false);
+      pauseRecognition();
+      setVoiceNotice("");
+      return;
+    }
+    if (statusRef.current !== "ready" || !token) return;
+    if (!getSpeechRecognitionCtor()) {
+      setVoiceNotice("Voice input is not supported in this browser. Use Chrome or Edge, or type your request.");
+      return;
+    }
+    voiceModeRef.current = true;
+    wakeArmedRef.current = false;
+    setVoiceMode(true);
+    setVoiceNotice('Listening for "Twiggy"...');
+    startWakeListening();
+  }
+
+  useEffect(() => {
+    if (!voiceMode || !token) return;
+    if (status === "ready") {
+      if (!recognizingRef.current) {
+        setVoiceNotice(wakeArmedRef.current ? "Listening for your order..." : 'Listening for "Twiggy"...');
+        scheduleWakeRestart(150);
+      }
+    } else {
+      pauseRecognition();
+      setVoiceNotice("Genie is replying. Listening resumes when the answer is ready...");
+    }
+    // Wake-word functions use refs for the latest chat state; only status/voiceMode changes should restart listening.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [voiceMode, status, token]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        pauseRecognition();
+      } else if (voiceModeRef.current && statusRef.current === "ready") {
+        scheduleWakeRestart(150);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!accountMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (accountMenuRef.current?.contains(target) || accountTriggerRef.current?.contains(target)) return;
+      setAccountMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setAccountMenuOpen(false);
+        accountTriggerRef.current?.focus();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    const firstItem = document.getElementById("account-menu")?.querySelector<HTMLElement>("a, button");
+    firstItem?.focus();
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [accountMenuOpen]);
 
   useEffect(() => {
     if (status === "ready") setRefreshKey((value) => value + 1);
@@ -174,7 +595,7 @@ export default function ChatApp() {
 
   const addDish = useCallback(
     async (dishId: string): Promise<{ ok: boolean; reason?: string }> => {
-      if (!token) return { ok: false, reason: "Demo account is still connecting. Try again in a moment." };
+      if (!token) return { ok: false, reason: "Your session is not ready. Try again in a moment." };
       try {
         const response = await fetch(`${apiUrl}/cart/items`, {
           method: "POST",
@@ -194,48 +615,112 @@ export default function ChatApp() {
     [apiUrl, token],
   );
 
-  const deskLabel = authError ? "Desk offline" : token ? "Order desk open" : "Waking the desk...";
-  const deskTone = authError
-    ? "border-tomato/30 bg-tomato-tint text-tomato"
-    : token
-      ? "border-green/20 bg-green-tint text-green"
-      : "border-line bg-tint text-muted";
+  const composerHasText = input.trim().length > 0;
+  const composerButtonDisabled =
+    !token || (composerHasText ? status !== "ready" : !voiceMode && status !== "ready");
   const profileTags = profile.split(" · ").filter(Boolean);
   const quickPicks = [
-    "Spicy veg dinner under ₹300",
-    "Jain meal in Mumbai under ₹500",
-    "Veg lunch that arrives in 30 minutes",
+    "Spicy veg under ₹300",
+    "Jain meal under ₹500",
+    "Veg lunch in 30 minutes",
   ];
 
   return (
-    <main className="flex min-h-screen flex-col text-ink lg:h-screen lg:overflow-hidden">
+    <main className="app-desk flex min-h-screen flex-col text-ink lg:h-screen lg:overflow-hidden">
       <header className="shrink-0 border-b border-line bg-surface">
-        <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-4 py-3 sm:px-6">
+        <div className="mx-auto flex w-full max-w-6xl items-center gap-4 px-4 py-3 sm:px-6">
           <h1 className="text-xl font-extrabold tracking-tight sm:text-2xl">
             Twiggy <span className="text-tomato">Genie</span>
           </h1>
-          <p
-            role="status"
-            className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold ${deskTone}`}
-          >
-            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />
-            {deskLabel}
-          </p>
         </div>
         <div className="border-t border-line">
-          <ul
-            aria-label="Your ordering profile"
-            className="mx-auto flex w-full max-w-6xl flex-wrap items-center gap-2 px-4 py-2 sm:px-6"
-          >
-            {profileTags.map((tag) => (
-              <li
-                key={tag}
-                className="whitespace-nowrap rounded-full bg-tint px-3 py-1 text-xs font-semibold text-muted first-letter:uppercase"
+          <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2 sm:px-6">
+            <ul aria-label="Your ordering profile" className="flex flex-wrap items-center gap-2">
+              {profileTags.map((tag) => (
+                <li
+                  key={tag}
+                  className="whitespace-nowrap rounded-full bg-tint px-3 py-1 text-xs font-semibold text-muted first-letter:uppercase"
+                >
+                  {tag}
+                </li>
+              ))}
+              {isDemo ? (
+                <li className="whitespace-nowrap rounded-full border border-line bg-app px-3 py-1 text-xs font-semibold text-muted">
+                  Demo account
+                </li>
+              ) : null}
+            </ul>
+            <div ref={accountMenuRef} className="relative ml-auto">
+              <button
+                ref={accountTriggerRef}
+                type="button"
+                onClick={() => setAccountMenuOpen((open) => !open)}
+                aria-label="Account menu"
+                aria-expanded={accountMenuOpen}
+                aria-controls="account-menu"
+                aria-haspopup="true"
+                title="Account menu"
+                className={`account-menu-trigger inline-flex h-9 w-9 items-center justify-center rounded-full border transition-colors ${
+                  accountMenuOpen
+                    ? "border-tomato bg-tomato-tint text-tomato"
+                    : "border-line bg-app text-ink hover:bg-tint"
+                }`}
               >
-                {tag}
-              </li>
-            ))}
-          </ul>
+                <UserIcon className="h-[18px] w-[18px]" />
+              </button>
+              {accountMenuOpen ? (
+                <div
+                  id="account-menu"
+                  className="absolute right-0 top-full z-50 mt-2 w-56 rounded-2xl border border-line bg-surface p-2 shadow-card"
+                >
+                  <div className="flex flex-col gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setProfileDialog("profile");
+                      }}
+                      className="flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-3 py-2 text-left text-sm font-semibold text-ink transition-colors hover:bg-tint"
+                    >
+                      <UserIcon />
+                      Profile
+                    </button>
+                    <Link
+                      href="/order"
+                      onClick={() => setAccountMenuOpen(false)}
+                      className="button-link g2-control flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-3 py-2 text-sm font-semibold text-ink transition-colors hover:bg-tint"
+                    >
+                      <OrdersIcon />
+                      Orders
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        setProfileDialog("settings");
+                      }}
+                      className="flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-3 py-2 text-left text-sm font-semibold text-ink transition-colors hover:bg-tint"
+                    >
+                      <SettingsIcon />
+                      Settings
+                    </button>
+                    <div className="my-1 border-t border-line" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onSignOut();
+                      }}
+                      className="flex min-h-11 w-full items-center gap-2.5 rounded-2xl px-3 py-2 text-left text-sm font-semibold text-ink transition-colors hover:bg-tint"
+                    >
+                      <SignOutIcon />
+                      Sign out
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </div>
         </div>
       </header>
 
@@ -282,7 +767,7 @@ export default function ChatApp() {
                         key={pick}
                         type="button"
                         onClick={() => setInput(pick)}
-                        className="min-h-11 w-full rounded-full border border-line bg-surface px-4 py-2 text-center text-sm font-semibold text-ink transition-colors hover:bg-tint"
+                        className="min-h-11 w-full rounded-full border border-line bg-surface px-3 py-1.5 text-center text-xs font-semibold leading-4 text-ink transition-colors hover:bg-tint"
                       >
                         {pick}
                       </button>
@@ -293,17 +778,16 @@ export default function ChatApp() {
 
               {(() => {
                 let previousMenuSelection = EMPTY_MENU_SELECTION;
-                return messages.map((message, messageIndex) => {
-                const precedingUserText =
-                  message.role === "assistant"
-                    ? messages
-                        .slice(0, messageIndex)
-                        .reverse()
-                        .find((item) => item.role === "user")
-                        ?.parts.filter((part) => part.type === "text")
-                        .map((part) => part.text)
-                        .join(" ")
-                    : undefined;
+                let lastUserText: string | undefined;
+                return messages.map((message) => {
+                const precedingUserText = message.role === "assistant" ? lastUserText : undefined;
+                if (message.role === "user") {
+                  const text = message.parts
+                    .filter((part) => part.type === "text")
+                    .map((part) => part.text)
+                    .join(" ");
+                  lastUserText = text || undefined;
+                }
                 const menuSelection =
                   message.role === "assistant"
                     ? getMenuSelectionForMessage(message, precedingUserText)
@@ -384,12 +868,12 @@ export default function ChatApp() {
                 </div>
               ) : null}
 
-              {error || authError ? (
+              {error ? (
                 <div
                   role="alert"
                   className="rounded-2xl border border-tomato/30 bg-tomato-tint px-4 py-3 text-sm font-semibold text-tomato"
                 >
-                  {authError || error?.message}
+                  {error.message}
                 </div>
               ) : null}
             </div>
@@ -404,22 +888,74 @@ export default function ChatApp() {
                 id="genie-message"
                 value={input}
                 onChange={(event) => setInput(event.target.value)}
-                placeholder={token ? "Ask Genie what to order..." : "Connecting to demo account..."}
+                placeholder="Ask Genie what to order..."
                 disabled={!token || status !== "ready"}
                 className="genie-input min-w-0 flex-1 rounded-xl bg-transparent px-3 py-2 text-base text-ink placeholder:text-muted disabled:text-muted disabled:opacity-70"
               />
               <button
-                type="submit"
-                disabled={!token || status !== "ready" || !input.trim()}
-                className="min-h-11 shrink-0 rounded-full bg-tomato px-5 py-2 text-sm font-bold text-white transition-colors hover:bg-tomato-dark active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-line disabled:text-muted disabled:hover:bg-line disabled:active:scale-100"
+                type={composerHasText ? "submit" : "button"}
+                onClick={composerHasText ? undefined : toggleVoiceMode}
+                disabled={composerButtonDisabled}
+                aria-pressed={composerHasText ? undefined : voiceMode}
+                aria-busy={composerHasText ? undefined : voiceMode && !listening}
+                aria-label={composerHasText ? "Send message" : voiceMode ? "Stop listening" : "Start listening"}
+                title={
+                  composerHasText
+                    ? "Send message"
+                    : voiceMode
+                      ? "Stop listening"
+                      : 'Start listening (say "Twiggy")'
+                }
+                className={
+                  composerHasText
+                    ? "min-h-11 shrink-0 rounded-full bg-tomato px-5 py-2 text-sm font-bold text-white transition-colors hover:bg-tomato-dark active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-70 disabled:active:scale-100"
+                    : `mic-button inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                        voiceMode
+                          ? "border-tomato bg-tomato-tint text-tomato"
+                          : "border-line bg-app text-ink hover:bg-tint"
+                      }`
+                }
               >
-                Send
+                {composerHasText ? (
+                  "Send"
+                ) : voiceMode ? (
+                  <svg aria-hidden="true" viewBox="0 0 24 24" className="h-4 w-4" fill="currentColor">
+                    <rect x="7" y="7" width="10" height="10" rx="2" />
+                  </svg>
+                ) : (
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 24 24"
+                    className="h-[18px] w-[18px]"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <rect x="9" y="3" width="6" height="11" rx="3" />
+                    <path d="M5 11a7 7 0 0 0 14 0" />
+                    <path d="M12 18v3" />
+                    <path d="M9 21h6" />
+                  </svg>
+                )}
               </button>
             </div>
+            {voiceNotice ? (
+              <p
+                role="status"
+                aria-live="polite"
+                className={`mt-2 text-xs font-semibold ${voiceMode ? "text-muted" : "text-tomato"}`}
+              >
+                {voiceNotice}
+              </p>
+            ) : null}
           </form>
         </section>
 
-        <CartPanel token={token} refreshKey={refreshKey} />
+        <div className="flex w-full flex-col lg:min-h-0 lg:w-[360px] lg:shrink-0">
+          <CartPanel token={token} refreshKey={refreshKey} />
+        </div>
       </div>
 
       <footer className="shrink-0 border-t border-line bg-surface px-4 py-2.5 sm:px-6">
@@ -427,6 +963,19 @@ export default function ChatApp() {
           Twiggy Genie · Prices in Indian rupees (INR)
         </p>
       </footer>
+
+      {profileDialog ? (
+        <ProfileDialog
+          token={token}
+          user={user}
+          variant={profileDialog}
+          onClose={() => setProfileDialog(null)}
+          onUpdated={(nextUser) => {
+            onUserUpdated(nextUser);
+            setRefreshKey((value) => value + 1);
+          }}
+        />
+      ) : null}
     </main>
   );
 }

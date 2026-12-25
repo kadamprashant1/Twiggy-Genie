@@ -41,14 +41,24 @@ try {
     migrations.rows.map((row) => row.migration_name).join(", ")
   );
 
-  const expectedTables = ["Cart", "CartItem", "Dish", "Order", "OrderEvent", "PreviewConfirmation", "Restaurant", "User"];
+  const expectedTables = [
+    "ActivityLog",
+    "Cart",
+    "CartItem",
+    "Dish",
+    "Order",
+    "OrderEvent",
+    "PreviewConfirmation",
+    "Restaurant",
+    "User",
+  ];
   const tables = await client.query(
     "select table_name from information_schema.tables where table_schema = 'public' order by table_name"
   );
   const tableNames = tables.rows.map((row) => row.table_name);
   const missingTables = expectedTables.filter((name) => !tableNames.includes(name));
   check(
-    "All 8 app tables present in public",
+    "All 9 app tables present in public",
     missingTables.length === 0,
     missingTables.length ? `missing ${missingTables.join(", ")}` : tableNames.join(", ")
   );
@@ -62,13 +72,19 @@ try {
       (select count(*) from "CartItem")::int as cart_items,
       (select count(*) from "Order")::int as orders,
       (select count(*) from "OrderEvent")::int as order_events,
-      (select count(*) from "PreviewConfirmation")::int as previews`)
+      (select count(*) from "PreviewConfirmation")::int as previews,
+      (select count(*) from "ActivityLog")::int as activity_logs`)
   ).rows[0];
   check("Restaurant count matches dataset", counts.restaurants === dataRestaurants.length, `${counts.restaurants}/${dataRestaurants.length}`);
   check("Dish count matches dataset", counts.dishes === dataDishes.length, `${counts.dishes}/${dataDishes.length}`);
   check(
     "Transactional tables clean",
-    counts.carts === 0 && counts.cart_items === 0 && counts.orders === 0 && counts.order_events === 0 && counts.previews === 0,
+    counts.carts === 0 &&
+      counts.cart_items === 0 &&
+      counts.orders === 0 &&
+      counts.order_events === 0 &&
+      counts.previews === 0 &&
+      counts.activity_logs === 0,
     JSON.stringify({
       users: counts.users,
       carts: counts.carts,
@@ -76,6 +92,7 @@ try {
       orders: counts.orders,
       order_events: counts.order_events,
       previews: counts.previews,
+      activity_logs: counts.activity_logs,
     })
   );
 
@@ -124,7 +141,12 @@ try {
   );
 
   const diets = await client.query('select diet, count(*)::int as n from "Dish" group by diet order by diet');
-  check("All diet values seeded", diets.rows.length === 3, diets.rows.map((r) => `${r.diet}=${r.n}`).join(", "));
+  const validDiets = new Set(["VEG", "JAIN", "VEGAN", "EGGETARIAN", "NONVEG"]);
+  check(
+    "Dish diet values are valid enum members",
+    diets.rows.length > 0 && diets.rows.every((row) => validDiets.has(row.diet)),
+    diets.rows.map((r) => `${r.diet}=${r.n}`).join(", ")
+  );
 
   const sample = await client.query(
     `select r.name as restaurant, r.city, count(d.id)::int as dishes, min(d.price)::int as min_price

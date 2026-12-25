@@ -19,7 +19,8 @@ flowchart TB
     end
 
     ExtMCP["External MCP clients<br/>Claude Desktop · Cursor<br/>MCP Inspector · SDK client"]
-    DB[("PostgreSQL<br/>Prisma 7 + pg adapter<br/>users · restaurants · dishes<br/>carts · cart_items · orders<br/>order_events · previews")]
+    DB[("PostgreSQL<br/>Prisma 7 + pg adapter<br/>users · restaurants · dishes<br/>carts · cart_items · orders<br/>order_events · previews · activity_logs")]
+    Activity["ActivityLog service<br/>logActivity / listActivity<br/>source: REST · MCP · SYSTEM"]
     Sim["Order simulator<br/>in-process timer chain<br/>resumes pending orders on boot"]
 
     Chat --> WebRoute
@@ -30,7 +31,10 @@ flowchart TB
     REST --> Services
     MCP --> Services
     Services <--> DB
+    Services --> Activity
+    Activity --> DB
     Sim --> DB
+    Sim --> Activity
 ```
 
 ### Request flows
@@ -55,7 +59,14 @@ sequenceDiagram
     alt Signup / login / eval token
         C->>API: POST /api/auth/signup · /api/auth/login · /api/eval/token
         API->>DB: validate or create user (bcrypt for password accounts)
+        API->>DB: ActivityLog ACCOUNT_CREATED / LOGIN
         API-->>C: { token: JWT HS256 { userId } }
+    else Profile read / update
+        C->>API: GET /api/me or PATCH /api/me (strict profile fields)
+        API->>Auth: requireAuth → verifyToken()
+        API->>DB: validate city, cart-conflict check, update own user
+        API->>DB: ActivityLog PROFILE_UPDATED
+        API-->>C: PublicUser (no password) / 409 cart_conflict
     else REST request
         C->>API: Authorization: Bearer <JWT>
         API->>Auth: requireAuth → verifyToken()
@@ -71,7 +82,7 @@ sequenceDiagram
         API-->>C: structuredContent / isError payload
     end
 
-    Note over API,DB: Signup/login: HS256 pinned; JWT_SECRET ≥ 16 chars at boot.<br/>Eval token: narrow profile-only, isEvalUser=true, rate-limited, optional x-eval-secret.<br/>Passwords: bcrypt cost 10, never returned by any endpoint.
+    Note over API,DB: Signup/login: HS256 pinned; JWT_SECRET ≥ 16 chars at boot.<br/>Eval token: narrow profile-only, isEvalUser=true, rate-limited, optional x-eval-secret.<br/>Passwords: bcrypt cost 10, never returned by any endpoint.<br/>Web stores JWT in localStorage twiggy-token; sign out clears it and remounts the desk.
 ```
 
 ```mermaid
@@ -109,8 +120,47 @@ sequenceDiagram
 - **Passwords:** bcrypt cost 10, never returned by any endpoint.
 - **Eval users:** `POST /api/eval/token` is deliberately narrow (profile fields only, always `isEvalUser=true`, no email/password), rate-limited 60/min/IP by default, optionally gated by `EVAL_TOKEN_SECRET` (`x-eval-secret` header using timing-safe digest compare).
 - **MCP auth:** each POST creates a stateless `McpServer` bound to the token's userId; missing/invalid token → 401 with `WWW-Authenticate: Bearer`; `GET/DELETE /mcp` → 405.
+- **Web accounts:** `AuthScreen` (`apps/web/src/components/AuthScreen.tsx`) handles signup/login/demo; the logged-in token lives in `localStorage` (`twiggy-token`) and is validated with `GET /api/me` on load. `Profile` opens `ProfileDialog` (`PATCH /api/me`), which updates header chips, cart checks and the profile context Genie receives on the next turn. **Sign out** clears the stored token and unmounts the token-keyed order desk, so chat/cart/activity state cannot carry over between accounts. The optional demo button uses `POST /api/eval/token` and labels the session “Demo account.”
 - **User scoping:** `services/cart.ts` checks `line.cart.userId === userId` for item PATCH/DELETE; `services/orders.ts` scopes `trackOrder`, `cancelOrder`, confirmations and order lists by userId. Live IDOR tests: user B cannot read/modify/delete user A's cart line or order (404s).
 - **Confirmation gate:** `preview_order` creates a short-lived (default 5 min) single-use `PreviewConfirmation` for the user; `place_order` atomically claims `id + userId + used=false + expiresAt > now`, checks cart snapshot still matches, and is protected by a unique index on `Order.confirmationId`. Any cart change invalidates open previews. `needsExtraConfirmation` is true when total > ₹2000 **or** any line quantity ≥ 10.
+
+## Per-user activity log flow
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as Web UI / ActivityPanel
+    participant A as Genie agent / MCP client
+    participant API as REST route / MCP route
+    participant S as Shared services
+    participant L as ActivityLog (PostgreSQL)
+
+    Note over API: AsyncLocalStorage source = REST or MCP<br/>Simulator timers log explicitly with source SYSTEM
+    U->>API: POST /cart/items (or PATCH / remove)
+    A->>API: MCP add_to_cart / update_cart_item / remove_from_cart
+    API->>S: addToCart(userId, dishId, quantity)
+    S->>S: guardrails (diet / allergens / budget / closed)
+    alt guardrail fails
+        S->>L: GUARDRAIL_BLOCKED (code, dish, reason) with userId
+        S-->>API: HttpError 422 / 409
+    else success
+        S->>L: CART_ITEM_ADDED / UPDATED / REMOVED with userId + source
+        S-->>API: CartView
+    end
+    API->>S: placeOrder(userId, confirmationId) / cancelOrder(userId, orderId)
+    S->>L: ORDER_PLACED / ORDER_CANCELLED with userId + source
+    Note over L: Simulator writes ORDER_STATUS_CHANGED source SYSTEM<br/>for ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED
+    U->>API: GET /activity?limit=12 (Bearer JWT)
+    A->>API: POST /mcp get_activity_log({ limit, before })
+    API->>S: listActivity(userId, { limit, before })
+    S->>L: findMany where userId + cursor check
+    L-->>API: logs[] + nextCursor
+    API-->>U: { logs, nextCursor } → ActivityPanel renders titles/details/time/source
+```
+
+- **User scoping:** `userId` always comes from the verified JWT (REST middleware or per-request MCP server). No activity endpoint or tool accepts a client-supplied `userId`; `before` cursors are validated as belonging to that user (`400 invalid_cursor` otherwise).
+- **Source tagging:** an Express middleware runs REST requests in `runWithActivitySource("REST")`; `routes/mcp.ts` runs the MCP transport inside `runWithActivitySource("MCP")`; simulator timers pass `source: "SYSTEM"` explicitly.
+- **Failure isolation:** `logActivity` catches and reports its own write errors so an activity-log failure never breaks a cart or order request; log title/detail are clipped (160/500 chars) and metadata never includes tokens or password material.
 
 ## Guardrails (all enforced server-side in the shared service layer)
 
@@ -148,6 +198,8 @@ sequenceDiagram
 | Shared services / guardrails | `apps/api/src/services/{auth,restaurants,cart,orders}.ts` |
 | MCP | `apps/api/src/mcp/{server,tools,schemas}.ts`, `apps/api/src/routes/mcp.ts` |
 | DB | `packages/db/prisma/schema.prisma`, `packages/db/prisma/migrations/` |
-| Web agent | `apps/web/src/app/api/chat/route.ts`, `apps/web/src/components/{ChatApp,CartPanel,MenuCards,MenuFallback,Markdown,CookingLoader,DishThumbnail}.tsx`, `apps/web/src/lib/chat-menu.ts` |
+| Web agent | `apps/web/src/app/api/chat/route.ts`, `apps/web/src/components/{ChatApp,AuthScreen,ProfileDialog,CartPanel,ActivityPanel,MenuCards,MenuFallback,Markdown,CookingLoader,DishThumbnail}.tsx`, `apps/web/src/lib/{auth,chat-menu}.ts` |
+| Activity log | `apps/api/src/services/activity.ts`, `apps/api/src/routes/activity.ts`, `apps/api/src/mcp/server.ts` (`get_activity_log`), `apps/web/src/components/ActivityPanel.tsx` |
 | Evals | `evals/run.ts`, `evals/lib/{checks,ui-stream,types}.ts`, `evals/checks.test.ts`, `data/sample_intents.json` |
-| Tests/scripts | `scripts/{smoke-test,mcp-smoke-test,verify-mcp,check-db,reset-test-data}.mjs` |
+| Account/profile endpoints | `POST /api/auth/signup`, `POST /api/auth/login`, `GET /api/me`, `PATCH /api/me` (strict profile fields; cart-conflict check; activity log `PROFILE_UPDATED`) | `apps/api/src/routes/auth.ts`, `apps/api/src/services/auth.ts` |
+| Tests/scripts | `scripts/{smoke-test,mcp-smoke-test,activity-smoke-test,auth-smoke-test,verify-mcp,check-db,reset-test-data}.mjs` |

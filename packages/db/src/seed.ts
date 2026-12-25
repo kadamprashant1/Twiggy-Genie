@@ -81,6 +81,7 @@ const DIET_ALIASES: Record<string, Diet> = {
   veg: "VEG",
   vegetarian: "VEG",
   jain: "JAIN",
+  vegan: "VEGAN",
   eggetarian: "EGGETARIAN",
   eggitarian: "EGGETARIAN",
   egg: "EGGETARIAN",
@@ -219,6 +220,7 @@ async function main() {
   await prisma.$transaction(
     async (tx) => {
       // full catalog reset (dependent rows first)
+      await tx.activityLog.deleteMany();
       await tx.orderEvent.deleteMany();
       await tx.order.deleteMany();
       await tx.cartItem.deleteMany();

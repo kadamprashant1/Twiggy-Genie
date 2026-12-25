@@ -43,6 +43,16 @@ function intEnv(name: string, fallback: number, min = 0, max = Number.MAX_SAFE_I
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 
+function parseTrustProxy(): boolean | number {
+  const raw = process.env.TRUST_PROXY?.trim().toLowerCase();
+  if (!raw) return process.env.NODE_ENV === "production" ? 1 : false;
+  if (raw === "false" || raw === "0" || raw === "off") return false;
+  if (raw === "true" || raw === "on") return 1;
+  const hops = Number(raw);
+  if (Number.isInteger(hops) && hops >= 1 && hops <= 10) return hops;
+  throw new Error(`TRUST_PROXY must be false/0 or a reverse-proxy hop count from 1 to 10 (got "${process.env.TRUST_PROXY}").`);
+}
+
 const jwtSecret = required("JWT_SECRET");
 if (jwtSecret.length < 16) {
   throw new Error("JWT_SECRET must be at least 16 characters. Generate one with: node -e \"console.log(require('crypto').randomBytes(48).toString('hex'))\"");
@@ -55,6 +65,7 @@ export const config = {
 
   port: intEnv("PORT", 3001, 1, 65535),
   corsOrigin: process.env.CORS_ORIGIN?.trim() || "*",
+  trustProxy: parseTrustProxy(),
 
   // Extra gate for POST /api/eval/token. Empty = endpoint open (rate limiting still applies).
   evalTokenSecret: process.env.EVAL_TOKEN_SECRET?.trim() || "",

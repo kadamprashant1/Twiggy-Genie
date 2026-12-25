@@ -8,14 +8,27 @@
 import type { OrderStatus } from "@prisma/client";
 import { prisma } from "./db.js";
 import { config } from "./env.js";
+import { logActivity } from "./services/activity.js";
 
 export const ORDER_STAGES: OrderStatus[] = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
 const TERMINAL_OR_CANCELLED: OrderStatus[] = ["DELIVERED", "CANCELLED"];
 
 const timers = new Map<string, NodeJS.Timeout>();
 
+const STATUS_LOG_LABELS: Record<OrderStatus, string> = {
+  PLACED: "Order placed",
+  ACCEPTED: "Order accepted",
+  PREPARING: "Order preparing",
+  OUT_FOR_DELIVERY: "Order out for delivery",
+  DELIVERED: "Order delivered",
+  CANCELLED: "Order cancelled",
+};
+
 async function advanceOrder(orderId: string): Promise<void> {
-  const order = await prisma.order.findUnique({ where: { id: orderId }, select: { status: true } });
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: { status: true, userId: true, total: true },
+  });
   if (!order) return;
   if (TERMINAL_OR_CANCELLED.includes(order.status)) return;
 
@@ -41,6 +54,20 @@ async function advanceOrder(orderId: string): Promise<void> {
     if (fresh && !TERMINAL_OR_CANCELLED.includes(fresh.status)) scheduleSimulation(orderId);
     return;
   }
+
+  // Simulator ticks are background system events, not actions from a user's request.
+  await logActivity(order.userId, {
+    action: "ORDER_STATUS_CHANGED",
+    source: "SYSTEM",
+    title: STATUS_LOG_LABELS[nextStatus],
+    detail: `Order ${orderId.slice(-6)} · ₹${order.total}`,
+    metadata: {
+      orderId,
+      previousStatus: order.status,
+      status: nextStatus,
+      total: order.total,
+    },
+  });
 
   if (nextStatus !== "DELIVERED") scheduleSimulation(orderId);
 }

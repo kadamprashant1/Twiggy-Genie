@@ -26,6 +26,26 @@ enum OrderStatus {
   CANCELLED
 }
 
+enum ActivityAction {
+  ACCOUNT_CREATED
+  LOGIN
+  PROFILE_UPDATED
+  CART_ITEM_ADDED
+  CART_ITEM_UPDATED
+  CART_ITEM_REMOVED
+  CART_CLEARED
+  ORDER_PLACED
+  ORDER_STATUS_CHANGED
+  ORDER_CANCELLED
+  GUARDRAIL_BLOCKED
+}
+
+enum ActivitySource {
+  REST
+  MCP
+  SYSTEM
+}
+
 model User {
   id         String              @id @default(cuid())
   email      String?             @unique
@@ -43,6 +63,7 @@ model User {
   carts      Cart[]
   orders     Order[]
   previews   PreviewConfirmation[]
+  activityLogs ActivityLog[]
 }
 
 model Restaurant {
@@ -140,4 +161,22 @@ model PreviewConfirmation {
   createdAt    DateTime @default(now())
 
   @@index([userId])
+}
+
+/// Per-user activity log: human-readable, user-scoped audit trail of cart/order actions,
+/// guardrail blocks and simulator status changes. Displayed in the web Activity panel and
+/// available through GET /activity and MCP get_activity_log.
+model ActivityLog {
+  id        String         @id @default(cuid())
+  userId    String
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  action    ActivityAction
+  source    ActivitySource @default(REST)
+  title     String
+  detail    String?
+  metadata  Json?
+  createdAt DateTime       @default(now())
+
+  @@index([userId, createdAt])
+  @@index([action])
 }

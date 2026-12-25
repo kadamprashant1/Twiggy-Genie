@@ -294,7 +294,6 @@ async function fetchFinalState(
       const menu = menus.get(rid) ?? null;
       const dish = (menu?.dishes ?? []).find((d) => d.id === snap.dishId);
       if (!dish) {
-        cartIncomplete = false; // cart flag only applies to the cart
         extraViolations.push({
           type: "unknown_dish",
           message: `Order ${o.id} references dish ${snap.dishId} (${snap.name}) that is not in the restaurant menu.`,

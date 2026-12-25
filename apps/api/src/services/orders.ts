@@ -6,9 +6,11 @@ import { prisma } from "../db.js";
 import { config } from "../env.js";
 import { estimateEta } from "../lib/eta.js";
 import { HttpError } from "../lib/http-error.js";
+import { lockUserForUpdate } from "../lib/lock.js";
 import { isUniqueViolation } from "./auth.js";
-import { clearCart, invalidateOpenPreviews } from "./cart.js";
+import { invalidateOpenPreviews } from "./cart.js";
 import { scheduleSimulation } from "../simulator.js";
+import { logActivity } from "./activity.js";
 
 export interface CartSnapshotItem {
   dishId: string;
@@ -108,6 +110,7 @@ export interface PreviewResult {
  */
 export async function previewOrder(userId: string): Promise<PreviewResult> {
   return prisma.$transaction(async (tx) => {
+    await lockUserForUpdate(tx, userId);
     const user = await tx.user.findUnique({ where: { id: userId } });
     if (!user) throw new HttpError(404, "user_not_found", "User not found.");
     if (typeof user.lat !== "number" || typeof user.lng !== "number") {
@@ -199,7 +202,7 @@ export async function previewOrder(userId: string): Promise<PreviewResult> {
       restaurants,
       items: snapshot,
     };
-  });
+  }, { maxWait: 10_000, timeout: 15_000 });
 }
 
 function cartMatchesSnapshot(
@@ -207,8 +210,9 @@ function cartMatchesSnapshot(
   snapshot: CartSnapshotItem[]
 ): boolean {
   if (cartItems.length !== snapshot.length) return false;
+  const linesByDish = new Map(cartItems.map((item) => [item.dishId, item]));
   for (const snap of snapshot) {
-    const line = cartItems.find((it) => it.dishId === snap.dishId);
+    const line = linesByDish.get(snap.dishId);
     if (!line) return false;
     if (line.quantity !== snap.qty) return false;
     if (line.dish.price !== snap.price) return false;
@@ -225,11 +229,17 @@ function cartMatchesSnapshot(
  * create, cart clear) rolls back if anything fails, releasing the claim.
  * Order.confirmationId is also @unique as a second, database-level guard.
  */
-export async function placeOrder(userId: string, confirmationId: string): Promise<OrderView> {
+export async function placeOrder(
+  userId: string,
+  confirmationId: string,
+  options?: { initialStatus?: "PLACED" | "OUT_FOR_DELIVERY" }
+): Promise<OrderView> {
+  const initialStatus = options?.initialStatus ?? "PLACED";
   try {
     const order = await prisma.$transaction(
       async (tx) => {
         const now = new Date();
+        await lockUserForUpdate(tx, userId);
 
         // 1. Atomic single-use claim.
         const claim = await tx.previewConfirmation.updateMany({
@@ -297,9 +307,9 @@ export async function placeOrder(userId: string, confirmationId: string): Promis
             total,
             etaMinutes: confirmation.etaMinutes,
             confirmationId,
-            status: "PLACED",
+            status: initialStatus,
             items: snapshot as unknown as Prisma.InputJsonValue,
-            events: { create: { status: "PLACED" } },
+            events: { create: { status: initialStatus } },
           },
           include: {
             events: { orderBy: { at: "asc" } },
@@ -309,11 +319,28 @@ export async function placeOrder(userId: string, confirmationId: string): Promis
         await tx.cartItem.deleteMany({ where: { cartId: cart.id } });
         return created;
       },
-      { timeout: 15_000 }
+      { maxWait: 10_000, timeout: 15_000 }
     );
 
     scheduleSimulation(order.id);
-    return toOrderView(order);
+    const view = toOrderView(order);
+    const itemCount = view.items.reduce((sum, item) => sum + item.qty, 0);
+    await logActivity(userId, {
+      action: "ORDER_PLACED",
+      title: "Order placed",
+      detail: `${itemCount} ${itemCount === 1 ? "item" : "items"} · ₹${view.total} · ETA ${view.etaMinutes} min${
+        view.restaurants.length > 0 ? ` · ${view.restaurants.map((r) => r.name).join(", ")}` : ""
+      }`,
+      metadata: {
+        orderId: view.id,
+        total: view.total,
+        etaMinutes: view.etaMinutes,
+        itemCount,
+        restaurants: view.restaurants,
+        status: view.status,
+      },
+    });
+    return view;
   } catch (err) {
     if (isUniqueViolation(err)) {
       throw new HttpError(409, "confirmation_already_used", "This confirmation has already been used.");
@@ -369,9 +396,15 @@ export async function cancelOrder(userId: string, orderId: string): Promise<Orde
     }
     await tx.orderEvent.create({ data: { orderId, status: "CANCELLED" } });
     const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, include: ORDER_INCLUDE });
-    return toOrderView(order);
+    const view = toOrderView(order);
+    await logActivity(userId, {
+      action: "ORDER_CANCELLED",
+      title: "Order cancelled",
+      detail: `${view.items.reduce((sum, item) => sum + item.qty, 0)} items · ₹${view.total}`,
+      metadata: { orderId: view.id, total: view.total, status: "CANCELLED" },
+    });
+    return view;
   });
 }
 
-// Exported for tests / future tooling that needs a one-call "clear cart" from orders module.
-export { clearCart };
+

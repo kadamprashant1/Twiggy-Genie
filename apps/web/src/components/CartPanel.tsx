@@ -1,6 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { memo, useCallback, useEffect, useState } from "react";
+import { DietMark } from "./DietMark";
 
 type CartItem = {
   cartItemId: string;
@@ -9,7 +11,7 @@ type CartItem = {
   quantity: number;
   unitPrice: number;
   lineTotal: number;
-  diet: "VEG" | "JAIN" | "EGGETARIAN" | "NONVEG";
+  diet: "VEG" | "JAIN" | "VEGAN" | "EGGETARIAN" | "NONVEG";
   isJain: boolean;
   restaurantId: string;
   restaurantName: string;
@@ -85,6 +87,7 @@ export const CartPanel = memo(function CartPanel({
           throw new Error(data.message ?? data.error ?? `Could not remove item (${response.status})`);
         }
         setCart(data as Cart);
+        window.dispatchEvent(new Event("twiggy-cart-changed"));
       } catch (err) {
         setActionError(err instanceof Error ? err.message : "Could not remove item.");
       } finally {
@@ -103,7 +106,7 @@ export const CartPanel = memo(function CartPanel({
   return (
     <aside
       aria-label="Your cart"
-      className="flex w-full flex-col overflow-hidden rounded-3xl border border-line bg-surface shadow-card lg:w-[360px] lg:shrink-0 lg:self-start"
+      className="flex min-h-0 w-full flex-1 flex-col overflow-hidden rounded-3xl border border-line bg-surface shadow-card"
     >
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-5 py-4">
         <div>
@@ -189,21 +192,14 @@ export const CartPanel = memo(function CartPanel({
                     ) : null}
                     <ul className="w-full">
                       {group.items.map((item) => {
-                        const isVeg = item.diet !== "NONVEG";
                         const isRemoving = removingId === item.cartItemId;
                         return (
                           <li
                             key={item.cartItemId}
                             className="flex items-start gap-3 border-b border-line py-3 first:pt-0 last:border-b-0 last:pb-0"
                           >
-                            <span
-                              role="img"
-                              aria-label={isVeg ? "Vegetarian" : "Non-vegetarian"}
-                              className={`mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-[3px] border-2 ${
-                                isVeg ? "border-green" : "border-tomato"
-                              }`}
-                            >
-                              <span className={`h-1.5 w-1.5 rounded-full ${isVeg ? "bg-green" : "bg-tomato"}`} />
+                            <span className="mt-0.5 shrink-0">
+                              <DietMark diet={item.diet} />
                             </span>
                             <div className="min-w-0 flex-1">
                               <p className="text-sm font-bold leading-5 text-ink">{item.name}</p>
@@ -256,7 +252,13 @@ export const CartPanel = memo(function CartPanel({
               <dd className="text-2xl tracking-tight tabular-nums">₹{cart.subtotal}</dd>
             </div>
           </dl>
-          <p className="mt-3 text-xs text-muted">Ask Genie to preview and confirm your order.</p>
+          <Link
+            href="/order"
+            className="button-link g2-control mt-4 flex w-full items-center justify-center bg-tomato px-5 py-2 text-sm font-bold text-white transition-colors hover:bg-tomato-dark active:scale-[0.99]"
+          >
+            Order Now
+          </Link>
+          <p className="mt-2 text-center text-xs text-muted">Review the total and confirm on the next page.</p>
         </div>
       ) : null}
     </aside>

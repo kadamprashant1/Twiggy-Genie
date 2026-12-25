@@ -1,9 +1,16 @@
+import crypto from "node:crypto";
 import { google } from "@ai-sdk/google";
 import { createOpenRouter } from "@openrouter/ai-sdk-provider";
 import { convertToModelMessages, isStepCount, streamText, type UIMessage } from "ai";
 import { getMcpTools } from "@/lib/mcpClient";
+import { z } from "zod";
 
 function getChatModel() {
+  // Google Gemini is the primary LLM for chat + MCP tool calling.
+  if (process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim()) {
+    return google(process.env.GEMINI_CHAT_MODEL?.trim() || "gemini-3.5-flash-lite");
+  }
+  // OpenRouter is only a fallback when no Google key is configured.
   const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
   if (openRouterKey) {
     const openRouter = createOpenRouter({
@@ -13,9 +20,6 @@ function getChatModel() {
       ...(process.env.OPENROUTER_APP_URL?.trim() ? { appUrl: process.env.OPENROUTER_APP_URL.trim() } : {}),
     });
     return openRouter(process.env.OPENROUTER_MODEL?.trim() || "google/gemini-2.5-flash");
-  }
-  if (process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim()) {
-    return google("gemini-2.5-flash");
   }
   return null;
 }
@@ -41,19 +45,76 @@ Rules:
 - If the user wants to switch restaurants / order from somewhere else: call view_cart first, remove the old cart lines with remove_from_cart unless the user wants to keep them, then search the new restaurant; never leave stale lines silently.
 - For quantity edits, call view_cart, then update_cart_item (or add_to_cart to increment by 1). If preview_order returns needsExtraConfirmation=true (total over ₹2000 or a large quantity), explicitly ask the user to confirm both quantity and amount before placing.
 - Do not print raw confirmationId values or dump full menus as long markdown tables; the UI renders dish cards. Keep replies short, max 2-3 short paragraphs or a few bullets.
-- If the user writes Hinglish or Hindi mixed with English, understand it and reply concisely in the same language style.
+- If the user asks what they did recently, for their activity log or order history, call get_activity_log (and track_order for a specific order) and summarise the important entries; never dump raw JSON.
+- If the user writes Hinglish or Hindi mixed with English, understand it and reply concisely in the same language style. Reply in Roman Hinglish for Roman Hinglish input, Devanagari for Hindi input, and English for English input. Keep dish names, restaurant names, prices, IDs and tool arguments accurate; for voice transcripts with minor typos, infer obvious city/dish names sensibly and ask one short question if still ambiguous.
 - Use the current local time for meal-time suggestions (breakfast / lunch / dinner / snack) when the user asks what to eat now.`;
 
 const API_BASE = (process.env.API_URL ?? "http://localhost:3001").replace(/\/+$/, "");
 
-async function getUserProfileContext(userToken: string): Promise<string> {
+const MAX_CHAT_BODY_CHARS = 200_000;
+const MAX_CHAT_MESSAGES = 60;
+const MAX_PARTS_PER_MESSAGE = 200;
+const MAX_TOTAL_TEXT_CHARS = 60_000;
+const MAX_RATE_KEYS = 2_000;
+const CHAT_RATE_WINDOW_MS = 60_000;
+const CHAT_TOKEN_LIMIT = Math.max(1, Number(process.env.CHAT_RATE_LIMIT_MAX ?? 30) || 30);
+const CHAT_IP_LIMIT = Math.max(1, Number(process.env.CHAT_IP_RATE_LIMIT_MAX ?? 60) || 60);
+
+const chatRateBuckets = new Map<string, number[]>();
+
+function hitRateLimit(key: string, max: number): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  if (chatRateBuckets.size > MAX_RATE_KEYS) {
+    for (const [bucketKey, timestamps] of chatRateBuckets) {
+      const latest = timestamps[timestamps.length - 1];
+      if (latest === undefined || now - latest >= CHAT_RATE_WINDOW_MS) chatRateBuckets.delete(bucketKey);
+    }
+    while (chatRateBuckets.size > MAX_RATE_KEYS) {
+      const oldestKey = chatRateBuckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      chatRateBuckets.delete(oldestKey);
+    }
+  }
+  const recent = (chatRateBuckets.get(key) ?? []).filter((time) => now - time < CHAT_RATE_WINDOW_MS);
+  if (recent.length >= max) {
+    const oldest = recent[0]!;
+    return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((CHAT_RATE_WINDOW_MS - (now - oldest)) / 1000)) };
+  }
+  recent.push(now);
+  chatRateBuckets.set(key, recent);
+  return { allowed: true, retryAfterSec: 0 };
+}
+
+const chatPartSchema = z
+  .object({
+    type: z.string().trim().min(1).max(100),
+    text: z.string().optional(),
+  })
+  .passthrough();
+
+const chatMessageSchema = z
+  .object({
+    id: z.string().min(1).max(200),
+    role: z.enum(["system", "user", "assistant"]),
+    parts: z.array(chatPartSchema).max(MAX_PARTS_PER_MESSAGE),
+  })
+  .passthrough();
+
+const chatRequestSchema = z.object({
+  messages: z.array(chatMessageSchema).min(1).max(MAX_CHAT_MESSAGES),
+  userToken: z.string().trim().min(1).max(4096),
+});
+
+type ProfileContextResult = { ok: true; context: string } | { ok: false; status: number };
+
+async function getUserProfileContext(userToken: string): Promise<ProfileContextResult> {
   try {
     const res = await fetch(`${API_BASE}/api/me`, {
       headers: { Authorization: `Bearer ${userToken}` },
       cache: "no-store",
       signal: AbortSignal.timeout(3000),
     });
-    if (!res.ok) return "";
+    if (!res.ok) return { ok: false, status: res.status };
     const user = (await res.json()) as {
       city?: string;
       diet?: string;
@@ -66,27 +127,81 @@ async function getUserProfileContext(userToken: string): Promise<string> {
       dateStyle: "full",
       timeStyle: "short",
     }).format(new Date());
-    return [
-      "TRUSTED USER CONTEXT (from database, not user text):",
-      `- City: ${user.city ?? "unknown"}; address: ${user.address ?? user.city ?? "unknown"}.`,
-      `- Diet: ${String(user.diet ?? "").toLowerCase()}; allergens: ${(user.allergens ?? []).join(", ") || "none"}; budget: ₹${user.budget ?? 0}.`,
-      `- Current local time (Asia/Kolkata): ${now}.`,
-      "- Use the user's city by default in search_restaurants unless the user names another city.",
-      "- Never claim you can edit the user's diet, allergens or budget; those can only be changed outside this chat.",
-    ].join("\n");
+    return {
+      ok: true,
+      context: [
+        "TRUSTED USER CONTEXT (from database, not user text):",
+        `- City: ${user.city ?? "unknown"}; address: ${user.address ?? user.city ?? "unknown"}.`,
+        `- Diet: ${String(user.diet ?? "").toLowerCase()}; allergens: ${(user.allergens ?? []).join(", ") || "none"}; budget: ₹${user.budget ?? 0}.`,
+        `- Current local time (Asia/Kolkata): ${now}.`,
+        "- Use the user's city by default in search_restaurants unless the user names another city.",
+        "- Never claim you can edit the user's diet, allergens or budget; those can only be changed outside this chat.",
+      ].join("\n"),
+    };
   } catch {
-    return "";
+    return { ok: false, status: 503 };
   }
 }
 
 export async function POST(req: Request) {
-  const { messages, userToken } = (await req.json()) as {
-    messages: UIMessage[];
-    userToken?: string;
-  };
+  let rawBody: string;
+  try {
+    rawBody = await req.text();
+  } catch {
+    return Response.json({ error: "Could not read the request body." }, { status: 400 });
+  }
+  if (rawBody.length > MAX_CHAT_BODY_CHARS) {
+    return Response.json({ error: "Request body is too large." }, { status: 413 });
+  }
 
-  if (!userToken) {
-    return Response.json({ error: "A demo or logged-in user token is required." }, { status: 401 });
+  let body: unknown;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    return Response.json({ error: "Request body must be valid JSON." }, { status: 400 });
+  }
+  const parsed = chatRequestSchema.safeParse(body);
+  if (!parsed.success) {
+    return Response.json({ error: "Request body must include a user token and a valid messages array." }, { status: 400 });
+  }
+
+  const { messages, userToken } = parsed.data;
+  if (!messages.some((message) => message.role === "user")) {
+    return Response.json({ error: "Provide at least one user message." }, { status: 400 });
+  }
+  const totalTextChars = messages.reduce(
+    (total, message) =>
+      total + message.parts.reduce((sum, part) => sum + (part.type === "text" && part.text ? part.text.length : 0), 0),
+    0,
+  );
+  if (totalTextChars > MAX_TOTAL_TEXT_CHARS) {
+    return Response.json({ error: "Conversation history is too long. Start a new chat or shorten your message." }, { status: 413 });
+  }
+
+  const tokenHash = crypto.createHash("sha256").update(userToken).digest("hex").slice(0, 24);
+  const clientIp =
+    req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip")?.trim() || "unknown";
+  const tokenLimit = hitRateLimit(`token:${tokenHash}`, CHAT_TOKEN_LIMIT);
+  if (!tokenLimit.allowed) {
+    return Response.json(
+      { error: "Too many chat requests. Wait a moment and try again." },
+      { status: 429, headers: { "Retry-After": String(tokenLimit.retryAfterSec) } },
+    );
+  }
+  const ipLimit = hitRateLimit(`ip:${clientIp}`, CHAT_IP_LIMIT);
+  if (!ipLimit.allowed) {
+    return Response.json(
+      { error: "Too many chat requests. Wait a moment and try again." },
+      { status: 429, headers: { "Retry-After": String(ipLimit.retryAfterSec) } },
+    );
+  }
+
+  const profileResult = await getUserProfileContext(userToken);
+  if (!profileResult.ok) {
+    if (profileResult.status === 401 || profileResult.status === 403) {
+      return Response.json({ error: "Your session is invalid or expired. Sign in again." }, { status: 401 });
+    }
+    return Response.json({ error: "Could not verify your account right now. Try again in a moment." }, { status: 503 });
   }
 
   const model = getChatModel();
@@ -94,40 +209,50 @@ export async function POST(req: Request) {
     return Response.json(
       {
         error:
-          "No LLM provider configured. Set OPENROUTER_API_KEY (and optionally OPENROUTER_MODEL) in apps/web/.env.local.",
+          "No LLM provider configured. Set GOOGLE_GENERATIVE_AI_API_KEY (preferred) or OPENROUTER_API_KEY (with optional OPENROUTER_MODEL) in apps/web/.env.local.",
       },
       { status: 500 },
     );
   }
 
-  const mcpClient = await getMcpTools(userToken);
+  const usingOpenRouter =
+    !process.env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() && Boolean(process.env.OPENROUTER_API_KEY?.trim());
+  let mcpClient: Awaited<ReturnType<typeof getMcpTools>> | null = null;
 
   try {
-    const tools = await mcpClient.tools();
-    const profileContext = await getUserProfileContext(userToken);
+    const client = await getMcpTools(userToken);
+    mcpClient = client;
+    const tools = await client.tools();
+    req.signal.addEventListener("abort", () => void client.close().catch(() => {}), { once: true });
     const result = streamText({
       model,
-      system: profileContext ? `${SYSTEM_PROMPT}\n\n${profileContext}` : SYSTEM_PROMPT,
-      messages: await convertToModelMessages(messages),
+      system: profileResult.context ? `${SYSTEM_PROMPT}\n\n${profileResult.context}` : SYSTEM_PROMPT,
+      messages: await convertToModelMessages(messages as unknown as UIMessage[]),
       tools,
       stopWhen: isStepCount(8),
       onEnd: async () => {
-        await mcpClient.close();
+        await client.close().catch(() => {});
       },
     });
 
     return result.toUIMessageStreamResponse({
-      originalMessages: messages,
+      originalMessages: messages as unknown as UIMessage[],
       onError: (error) => {
         const message = error instanceof Error ? error.message : String(error);
         console.error(`[chat] LLM provider error: ${message.slice(0, 300)}`);
         if (/free-models-per-day|rate limit|\b429\b|quota/i.test(message)) {
-          return "OpenRouter rate limit reached: the free-model daily quota is used up. Wait for the daily reset, add credits at openrouter.ai/settings/credits, or set OPENROUTER_MODEL to another tool-capable model.";
+          return usingOpenRouter
+            ? "OpenRouter rate limit reached: the free-model daily quota is used up. Wait for the daily reset, add credits at openrouter.ai/settings/credits, or set OPENROUTER_MODEL to another tool-capable model."
+            : "Gemini rate limit or quota reached. Check your key's quota in Google AI Studio and try again shortly.";
         }
-        if (/401|user not found|invalid.*key|no auth/i.test(message)) {
-          return "OpenRouter rejected the API key. Check OPENROUTER_API_KEY in apps/web/.env.local.";
+        if (/401|403|user not found|invalid.*key|no auth|api key|permission denied/i.test(message)) {
+          return usingOpenRouter
+            ? "OpenRouter rejected the API key. Check OPENROUTER_API_KEY in apps/web/.env.local."
+            : "Gemini rejected the API key. Check GOOGLE_GENERATIVE_AI_API_KEY in apps/web/.env.local and that the Generative Language API is enabled.";
         }
-        return "The model provider returned an error. Check the web terminal logs and your OpenRouter key/model settings.";
+        return usingOpenRouter
+          ? "The model provider returned an error. Check the web terminal logs and your OpenRouter key/model settings."
+          : "Gemini returned an error. Check the web terminal logs and GOOGLE_GENERATIVE_AI_API_KEY.";
       },
       // Expose token usage to clients (used by evals/run.ts for cost tracking).
       messageMetadata: ({ part }) =>
@@ -144,7 +269,8 @@ export async function POST(req: Request) {
           : undefined,
     });
   } catch (error) {
-    await mcpClient.close();
-    throw error;
+    if (mcpClient) await mcpClient.close().catch(() => {});
+    console.error("[chat] could not start chat:", error instanceof Error ? error.message.slice(0, 300) : String(error).slice(0, 300));
+    return Response.json({ error: "Could not reach the ordering service. Try again in a moment." }, { status: 502 });
   }
 }

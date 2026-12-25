@@ -14,6 +14,8 @@ const router = Router();
 
 const placeOrderSchema = z.object({
   confirmationId: z.string().trim().min(1).max(100),
+  // The order-tracking page dispatches immediately so the placed order starts as Out for Delivery.
+  dispatchNow: z.boolean().optional(),
 });
 
 const listQuerySchema = z.object({
@@ -31,8 +33,10 @@ router.post("/orders/preview", requireAuth, async (req, res) => {
 
 // POST /orders — requires a valid, unexpired, unused confirmationId from /orders/preview
 router.post("/orders", requireAuth, async (req, res) => {
-  const { confirmationId } = parseWith(placeOrderSchema, req.body);
-  const order = await placeOrder(getUserId(req), confirmationId);
+  const { confirmationId, dispatchNow } = parseWith(placeOrderSchema, req.body);
+  const order = await placeOrder(getUserId(req), confirmationId, {
+    initialStatus: dispatchNow ? "OUT_FOR_DELIVERY" : "PLACED",
+  });
   res.json(order);
 });
 

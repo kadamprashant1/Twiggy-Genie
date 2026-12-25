@@ -138,6 +138,32 @@ export const orderSchema = z.object({
   currency: z.literal("INR"),
 });
 
+export const activityActionSchema = z.enum([
+  "ACCOUNT_CREATED",
+  "LOGIN",
+  "PROFILE_UPDATED",
+  "CART_ITEM_ADDED",
+  "CART_ITEM_UPDATED",
+  "CART_ITEM_REMOVED",
+  "CART_CLEARED",
+  "ORDER_PLACED",
+  "ORDER_STATUS_CHANGED",
+  "ORDER_CANCELLED",
+  "GUARDRAIL_BLOCKED",
+]);
+
+export const activitySourceSchema = z.enum(["REST", "MCP", "SYSTEM"]);
+
+export const activityLogSchema = z.object({
+  id: z.string(),
+  action: activityActionSchema,
+  source: activitySourceSchema,
+  title: z.string(),
+  detail: z.string().nullable(),
+  metadata: z.record(z.string(), z.unknown()).nullable(),
+  createdAt: z.string(),
+});
+
 // ---- Output schemas (raw shapes) ----
 // Every successful tool result includes ok: true plus its typed payload.
 // Failures are returned as MCP tool errors (isError: true) with text JSON:
@@ -182,4 +208,10 @@ export const trackOrderOutputSchema = {
 export const cancelOrderOutputSchema = {
   ok: z.literal(true),
   order: orderSchema,
+};
+
+export const activityLogOutputSchema = {
+  ok: z.literal(true),
+  logs: z.array(activityLogSchema),
+  nextCursor: z.string().nullable(),
 };

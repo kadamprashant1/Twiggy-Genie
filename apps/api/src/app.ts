@@ -8,12 +8,14 @@ import evalRoutes from "./routes/eval.js";
 import restaurantRoutes from "./routes/restaurants.js";
 import cartRoutes from "./routes/cart.js";
 import orderRoutes from "./routes/orders.js";
+import activityRoutes from "./routes/activity.js";
 import mcpRoutes from "./routes/mcp.js";
+import { runWithActivitySource } from "./services/activity.js";
 
 export function createApp(): express.Express {
   const app = express();
   app.disable("x-powered-by");
-  app.set("trust proxy", 1); // correct client IPs behind Render/Vercel proxies for rate limiting
+  app.set("trust proxy", config.trustProxy); // configurable via TRUST_PROXY; needed behind Render/Vercel proxies for req.ip
 
   const allowedOrigins =
     config.corsOrigin === "*"
@@ -55,11 +57,18 @@ export function createApp(): express.Express {
     res.json({ status: "ok", service: "twiggy-api", time: new Date().toISOString() });
   });
 
+  // Tag activity-log entries with the request source. The MCP route overrides this to "MCP"
+  // for tool calls; background simulator timers write with source "SYSTEM".
+  app.use((_req, _res, next) => {
+    runWithActivitySource("REST", () => next());
+  });
+
   app.use(authRoutes);
   app.use(evalRoutes);
   app.use(restaurantRoutes);
   app.use(cartRoutes);
   app.use(orderRoutes);
+  app.use(activityRoutes);
   app.use(mcpRoutes);
 
   // 404

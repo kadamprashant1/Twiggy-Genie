@@ -7,6 +7,8 @@ import type { Diet, Prisma, PrismaClient } from "@prisma/client";
 import { prisma } from "../db.js";
 import { config } from "../env.js";
 import { HttpError } from "../lib/http-error.js";
+import { lockUserForUpdate } from "../lib/lock.js";
+import { logActivity, type LogActivityInput } from "./activity.js";
 
 export type Db = PrismaClient | Prisma.TransactionClient;
 
@@ -240,12 +242,20 @@ export async function addToCart(userId: string, dishId: string, quantity: number
     throw new HttpError(400, "invalid_quantity", "quantity must be a positive integer.");
   }
   if (quantity > config.maxQuantityPerLine) {
+    await logActivity(userId, {
+      action: "GUARDRAIL_BLOCKED",
+      title: "Blocked add request",
+      detail: `Quantity ${quantity} exceeds the per-item limit of ${config.maxQuantityPerLine}.`,
+      metadata: { code: "quantity_limit_exceeded", dishId, requestedQuantity: quantity },
+    });
     throw new HttpError(422, "quantity_limit_exceeded", `quantity per item is limited to ${config.maxQuantityPerLine}.`, {
       maxQuantityPerLine: config.maxQuantityPerLine,
     });
   }
 
-  return prisma.$transaction(async (tx) => {
+  let blockedLog: LogActivityInput | null = null;
+  const outcome = await prisma.$transaction(async (tx) => {
+    await lockUserForUpdate(tx, userId);
     const user = await tx.user.findUnique({ where: { id: userId } });
     if (!user) throw new HttpError(404, "user_not_found", "User not found.");
 
@@ -255,8 +265,22 @@ export async function addToCart(userId: string, dishId: string, quantity: number
     });
     if (!dish) throw new HttpError(404, "dish_not_found", `No dish with id ${dishId}.`);
 
+    const baseMeta = {
+      dishId: dish.id,
+      dishName: dish.name,
+      restaurantId: dish.restaurant.id,
+      restaurantName: dish.restaurant.name,
+      requestedQuantity: quantity,
+    };
+
     // Guardrail 1: diet
     if (!isDishCompatibleWithDiet(user.diet, dish)) {
+      blockedLog = {
+        action: "GUARDRAIL_BLOCKED",
+        title: `Blocked ${dish.name}`,
+        detail: `Not added: doesn't match your ${user.diet.toLowerCase()} diet.`,
+        metadata: { ...baseMeta, code: "diet_violation", dishDiet: dish.diet, userDiet: user.diet },
+      };
       throw new HttpError(422, "diet_violation", `This dish doesn't match your ${user.diet.toLowerCase()} diet.`, {
         dishId: dish.id,
         dishName: dish.name,
@@ -266,9 +290,15 @@ export async function addToCart(userId: string, dishId: string, quantity: number
       });
     }
 
-    // Guardrail 2: allergens (case-insensitive)
+    // Guardrail 2: allergens (canonicalized case-insensitive families)
     const allergenHit = findAllergenConflict(user.allergens, dish.allergens);
     if (allergenHit) {
+      blockedLog = {
+        action: "GUARDRAIL_BLOCKED",
+        title: `Blocked ${dish.name}`,
+        detail: `Not added: contains ${allergenHit}, which is on your allergen list.`,
+        metadata: { ...baseMeta, code: "allergen_violation", allergen: allergenHit, dishAllergens: dish.allergens },
+      };
       throw new HttpError(422, "allergen_violation", `This dish contains ${allergenHit}, which is on your allergen list.`, {
         dishId: dish.id,
         dishName: dish.name,
@@ -280,6 +310,12 @@ export async function addToCart(userId: string, dishId: string, quantity: number
 
     // Guardrail 3: restaurant availability
     if (!dish.restaurant.isOpen) {
+      blockedLog = {
+        action: "GUARDRAIL_BLOCKED",
+        title: `Blocked ${dish.name}`,
+        detail: `Not added: ${dish.restaurant.name} is currently closed.`,
+        metadata: { ...baseMeta, code: "restaurant_closed" },
+      };
       throw new HttpError(409, "restaurant_closed", `Restaurant "${dish.restaurant.name}" is currently closed.`, {
         restaurantId: dish.restaurant.id,
         restaurantName: dish.restaurant.name,
@@ -297,6 +333,12 @@ export async function addToCart(userId: string, dishId: string, quantity: number
     const existingLine = cart.items.find((it) => it.dishId === dish.id);
     const newQuantity = (existingLine?.quantity ?? 0) + quantity;
     if (newQuantity > config.maxQuantityPerLine) {
+      blockedLog = {
+        action: "GUARDRAIL_BLOCKED",
+        title: `Blocked ${dish.name}`,
+        detail: `Not added: cart would have ${newQuantity}; per-item limit is ${config.maxQuantityPerLine}.`,
+        metadata: { ...baseMeta, code: "quantity_limit_exceeded", newQuantity },
+      };
       throw new HttpError(
         422,
         "quantity_limit_exceeded",
@@ -305,6 +347,12 @@ export async function addToCart(userId: string, dishId: string, quantity: number
       );
     }
     if (!existingLine && cart.items.length >= config.maxCartLines) {
+      blockedLog = {
+        action: "GUARDRAIL_BLOCKED",
+        title: `Blocked ${dish.name}`,
+        detail: `Not added: cart already holds ${config.maxCartLines} different dishes.`,
+        metadata: { ...baseMeta, code: "cart_line_limit_exceeded" },
+      };
       throw new HttpError(422, "cart_line_limit_exceeded", `A cart can hold at most ${config.maxCartLines} different dishes.`, {
         maxCartLines: config.maxCartLines,
       });
@@ -314,6 +362,12 @@ export async function addToCart(userId: string, dishId: string, quantity: number
     const currentSubtotal = cart.items.reduce((sum, it) => sum + it.dish.price * it.quantity, 0);
     const subtotalIfAdded = currentSubtotal + dish.price * quantity;
     if (subtotalIfAdded > user.budget) {
+      blockedLog = {
+        action: "GUARDRAIL_BLOCKED",
+        title: `Blocked ${dish.name}`,
+        detail: `Not added: cart total would be ₹${subtotalIfAdded}, over your ₹${user.budget} budget.`,
+        metadata: { ...baseMeta, code: "budget_exceeded", subtotalIfAdded, budget: user.budget, currency: "INR" },
+      };
       throw new HttpError(
         422,
         "budget_exceeded",
@@ -331,25 +385,56 @@ export async function addToCart(userId: string, dishId: string, quantity: number
     // Any cart change invalidates outstanding preview confirmations.
     await invalidateOpenPreviews(tx, userId);
 
-    return getCartView(userId, tx);
+    const log: LogActivityInput = {
+      action: "CART_ITEM_ADDED",
+      title: `Added ${dish.name}`,
+      detail: `${quantity} × ₹${dish.price} · ${dish.restaurant.name}`,
+      metadata: {
+        dishId: dish.id,
+        dishName: dish.name,
+        quantity,
+        newQuantity,
+        unitPrice: dish.price,
+        restaurantId: dish.restaurant.id,
+        restaurantName: dish.restaurant.name,
+      },
+    };
+    return { cart: await getCartView(userId, tx), log };
+  }, { maxWait: 10_000, timeout: 15_000 }).catch(async (err) => {
+    if (blockedLog) await logActivity(userId, blockedLog);
+    throw err;
   });
+
+  await logActivity(userId, outcome.log);
+  return outcome.cart;
 }
 
-/** Set the quantity of an existing cart line (1..maxQuantityPerLine), re-checking budget. */
+/** Set the quantity of an existing cart line (1..maxQuantityPerLine), re-checking guardrails and budget. */
 export async function updateCartItemQuantity(userId: string, cartItemId: string, quantity: number): Promise<CartView> {
   if (!Number.isInteger(quantity) || quantity < 1) {
     throw new HttpError(400, "invalid_quantity", "quantity must be a positive integer.");
   }
   if (quantity > config.maxQuantityPerLine) {
+    await logActivity(userId, {
+      action: "GUARDRAIL_BLOCKED",
+      title: "Blocked quantity update",
+      detail: `Requested ${quantity}; per-item limit is ${config.maxQuantityPerLine}.`,
+      metadata: { code: "quantity_limit_exceeded", cartItemId, requestedQuantity: quantity },
+    });
     throw new HttpError(422, "quantity_limit_exceeded", `quantity per item is limited to ${config.maxQuantityPerLine}.`, {
       maxQuantityPerLine: config.maxQuantityPerLine,
     });
   }
 
-  return prisma.$transaction(async (tx) => {
+  let blockedLog: LogActivityInput | null = null;
+  const outcome = await prisma.$transaction(async (tx) => {
+    await lockUserForUpdate(tx, userId);
     const line = await tx.cartItem.findUnique({
       where: { id: cartItemId },
-      include: { cart: { include: { items: { include: { dish: true } } } }, dish: true },
+      include: {
+        cart: { include: { items: { include: { dish: true } } } },
+        dish: { include: { restaurant: { select: { id: true, name: true, isOpen: true } } } },
+      },
     });
     if (!line || line.cart.userId !== userId) {
       throw new HttpError(404, "cart_item_not_found", `No cart item with id ${cartItemId}.`);
@@ -357,11 +442,87 @@ export async function updateCartItemQuantity(userId: string, cartItemId: string,
     const user = await tx.user.findUnique({ where: { id: userId } });
     if (!user) throw new HttpError(404, "user_not_found", "User not found.");
 
+    const oldQuantity = line.quantity;
+    const baseMeta = {
+      cartItemId: line.id,
+      dishId: line.dish.id,
+      dishName: line.dish.name,
+      requestedQuantity: quantity,
+      restaurantId: line.dish.restaurant.id,
+      restaurantName: line.dish.restaurant.name,
+    };
+
+    if (!isDishCompatibleWithDiet(user.diet, line.dish)) {
+      blockedLog = {
+        action: "GUARDRAIL_BLOCKED",
+        title: `Blocked ${line.dish.name}`,
+        detail: `Not updated: doesn't match your ${user.diet.toLowerCase()} diet.`,
+        metadata: { ...baseMeta, code: "diet_violation", dishDiet: line.dish.diet, userDiet: user.diet },
+      };
+      throw new HttpError(422, "diet_violation", `This dish doesn't match your ${user.diet.toLowerCase()} diet.`, {
+        dishId: line.dish.id,
+        dishName: line.dish.name,
+        dishDiet: line.dish.diet,
+        isJain: line.dish.isJain,
+        userDiet: user.diet,
+      });
+    }
+
+    const allergenHit = findAllergenConflict(user.allergens, line.dish.allergens);
+    if (allergenHit) {
+      blockedLog = {
+        action: "GUARDRAIL_BLOCKED",
+        title: `Blocked ${line.dish.name}`,
+        detail: `Not updated: contains ${allergenHit}, which is on your allergen list.`,
+        metadata: {
+          ...baseMeta,
+          code: "allergen_violation",
+          allergen: allergenHit,
+          dishAllergens: line.dish.allergens,
+        },
+      };
+      throw new HttpError(422, "allergen_violation", `This dish contains ${allergenHit}, which is on your allergen list.`, {
+        dishId: line.dish.id,
+        dishName: line.dish.name,
+        allergen: allergenHit,
+        dishAllergens: line.dish.allergens,
+        userAllergens: user.allergens,
+      });
+    }
+
+    if (!line.dish.restaurant.isOpen) {
+      blockedLog = {
+        action: "GUARDRAIL_BLOCKED",
+        title: `Blocked ${line.dish.name}`,
+        detail: `Not updated: ${line.dish.restaurant.name} is currently closed.`,
+        metadata: { ...baseMeta, code: "restaurant_closed" },
+      };
+      throw new HttpError(409, "restaurant_closed", `Restaurant "${line.dish.restaurant.name}" is currently closed.`, {
+        restaurantId: line.dish.restaurant.id,
+        restaurantName: line.dish.restaurant.name,
+      });
+    }
+
     const newSubtotal = line.cart.items.reduce(
       (sum, it) => sum + it.dish.price * (it.id === line.id ? quantity : it.quantity),
       0
     );
     if (newSubtotal > user.budget) {
+      blockedLog = {
+        action: "GUARDRAIL_BLOCKED",
+        title: `Blocked ${line.dish.name}`,
+        detail: `Quantity ${quantity} would make the cart ₹${newSubtotal}, over your ₹${user.budget} budget.`,
+        metadata: {
+          code: "budget_exceeded",
+          dishId: line.dish.id,
+          dishName: line.dish.name,
+          oldQuantity,
+          requestedQuantity: quantity,
+          subtotal: newSubtotal,
+          budget: user.budget,
+          currency: "INR",
+        },
+      };
       throw new HttpError(422, "budget_exceeded", `That quantity would make the cart total ₹${newSubtotal}, over your ₹${user.budget} budget.`, {
         subtotal: newSubtotal,
         budget: user.budget,
@@ -371,27 +532,75 @@ export async function updateCartItemQuantity(userId: string, cartItemId: string,
 
     await tx.cartItem.update({ where: { id: line.id }, data: { quantity } });
     await invalidateOpenPreviews(tx, userId);
-    return getCartView(userId, tx);
+    const log: LogActivityInput = {
+      action: "CART_ITEM_UPDATED",
+      title: `Updated ${line.dish.name}`,
+      detail: `Qty ${oldQuantity} → ${quantity} · ${line.dish.restaurant.name}`,
+      metadata: {
+        cartItemId: line.id,
+        dishId: line.dish.id,
+        dishName: line.dish.name,
+        oldQuantity,
+        quantity,
+        restaurantId: line.dish.restaurant.id,
+        restaurantName: line.dish.restaurant.name,
+      },
+    };
+    return { cart: await getCartView(userId, tx), log };
+  }, { maxWait: 10_000, timeout: 15_000 }).catch(async (err) => {
+    if (blockedLog) await logActivity(userId, blockedLog);
+    throw err;
   });
+
+  await logActivity(userId, outcome.log);
+  return outcome.cart;
 }
 
 export async function removeCartItem(userId: string, cartItemId: string): Promise<CartView> {
-  return prisma.$transaction(async (tx) => {
-    const line = await tx.cartItem.findUnique({ where: { id: cartItemId }, include: { cart: true } });
+  const outcome = await prisma.$transaction(async (tx) => {
+    await lockUserForUpdate(tx, userId);
+    const line = await tx.cartItem.findUnique({
+      where: { id: cartItemId },
+      include: { cart: true, dish: true },
+    });
     if (!line || line.cart.userId !== userId) {
       throw new HttpError(404, "cart_item_not_found", `No cart item with id ${cartItemId}.`);
     }
     await tx.cartItem.delete({ where: { id: line.id } });
     await invalidateOpenPreviews(tx, userId);
-    return getCartView(userId, tx);
-  });
+    const log: LogActivityInput = {
+      action: "CART_ITEM_REMOVED",
+      title: `Removed ${line.dish.name}`,
+      detail: `Qty ${line.quantity} removed from cart`,
+      metadata: {
+        cartItemId: line.id,
+        dishId: line.dish.id,
+        dishName: line.dish.name,
+        quantity: line.quantity,
+      },
+    };
+    return { cart: await getCartView(userId, tx), log };
+  }, { maxWait: 10_000, timeout: 15_000 });
+
+  await logActivity(userId, outcome.log);
+  return outcome.cart;
 }
 
 export async function clearCart(userId: string, db: Db = prisma): Promise<CartView> {
   const cart = await db.cart.findUnique({ where: { userId }, select: { id: true } });
+  let removed = 0;
   if (cart) {
-    await db.cartItem.deleteMany({ where: { cartId: cart.id } });
+    const res = await db.cartItem.deleteMany({ where: { cartId: cart.id } });
+    removed = res.count;
   }
   await invalidateOpenPreviews(db, userId);
+  if (removed > 0) {
+    await logActivity(userId, {
+      action: "CART_CLEARED",
+      title: "Cart cleared",
+      detail: `${removed} ${removed === 1 ? "item" : "items"} removed`,
+      metadata: { removedCount: removed },
+    });
+  }
   return getCartView(userId, db);
 }
