@@ -213,7 +213,6 @@ On Vercel (project with **Root Directory = `apps/web`**), set:
 | Variable | Value |
 |---|---|
 | `API_URL` | `https://twiggy-genie-api.onrender.com` |
-| `NEXT_PUBLIC_API_URL` | `https://twiggy-genie-api.onrender.com` |
 | `GOOGLE_GENERATIVE_AI_API_KEY` | your Gemini key from <https://aistudio.google.com/apikey> (primary LLM for chat + MCP tool calling; voice input uses the browser, not Google) |
 | `GEMINI_CHAT_MODEL` | optional chat model override, default `gemini-3.5-flash-lite` |
 | `OPENROUTER_API_KEY` | optional fallback key from <https://openrouter.ai/keys> (used only when `GOOGLE_GENERATIVE_AI_API_KEY` is empty) |
@@ -244,7 +243,7 @@ Save; Render restarts automatically. Open the Vercel site, ask Genie for a dish,
 | `POST /mcp` returns `401 missing_token` / `invalid_token` | No `Authorization: Bearer` header, expired token, or API was redeployed with a different `JWT_SECRET` | Mint a fresh token via `/api/eval/token`; keep `JWT_SECRET` stable between deploys |
 | MCP client cannot connect, `405` or `404` | Client set to SSE or wrong path | URL must end with `/mcp`; transport must be **Streamable HTTP**; server only accepts `POST` |
 | First request takes 30–60 s | Render free instance slept | Wait and retry; keep the service warm with a ping to `/health` before judging, or upgrade to always-on |
-| Login works locally but web cart stays empty in production | Browser blocked by CORS or `NEXT_PUBLIC_API_URL` still localhost | Set `CORS_ORIGIN` to the Vercel origin on Render and rebuild the web app after changing `NEXT_PUBLIC_API_URL` (it is baked at build time) |
+| Login works locally but web cart stays empty in production | Browser blocked by CORS or `API_URL` is still localhost or missing on Vercel | Set `API_URL` on Vercel to the Render URL, set `CORS_ORIGIN` to the Vercel origin on Render, and redeploy the web app |
 | Eval tokens fail with `unknown_city` | City not in `data/cities.json` | Use one of the dataset cities: Bengaluru, Mumbai, Delhi, Hyderabad, Chennai or Pune |
 | `track_order` never changes status | Simulator disabled or instance restarted mid-order | Keep `ORDER_SIMULATION=on`, single instance; orders resume simulation after a restart |
 | Orders exist but `db:seed` was re-run | Seed resets catalog and dependent rows | Re-run migrations/seed only before opening traffic |
@@ -275,7 +274,7 @@ Save; Render restarts automatically. Open the Vercel site, ask Genie for a dish,
 - [ ] Render service healthy at `https://<api>/health`
 - [ ] `npm run verify:mcp -- https://<api>` prints `MCP VERIFY PASSED`
 - [ ] MCP Inspector connects to `https://<api>/mcp` and `search_restaurants` returns data
-- [ ] Vercel web app has `API_URL` + `NEXT_PUBLIC_API_URL` pointing at the Render URL and was rebuilt
+- [ ] Vercel web app has `API_URL` pointing at the Render URL and was redeployed; no `NEXT_PUBLIC_API_URL` is needed
 - [ ] Render `CORS_ORIGIN` equals the Vercel origin
 - [ ] `JWT_SECRET` is strong, stable and not committed anywhere
 - [ ] Service pinged once shortly before judging so it is awake

@@ -40,11 +40,152 @@ flowchart TB
 ### Request flows
 
 1. **Web chat order flow**
-   `Browser ChatApp` → `POST /api/chat` (Next.js route with `userToken`) → route opens an MCP client to `${API_URL}/mcp` with that bearer token → `@ai-sdk/mcp` converts the 10 MCP tools to AI SDK tools → `streamText` with the chosen model → tool calls hit `/mcp` → shared service layer mutates cart/previews/orders in Postgres → UI streams reply text; `MenuCards` renders dish cards from `search_restaurants`/`get_menu` tool outputs; `CartPanel` refreshes from `GET /cart`.
+   `Browser ChatApp` → `POST /api/chat` (Next.js route with `userToken`) → route opens an MCP client to `${API_URL}/mcp` with that bearer token → `@ai-sdk/mcp` converts the 11 MCP tools to AI SDK tools → `streamText` with the chosen model → tool calls hit `/mcp` → shared service layer mutates cart/previews/orders in Postgres → UI streams reply text; `MenuCards` renders dish cards from `search_restaurants`/`get_menu` tool outputs; `CartPanel` refreshes from `GET /cart`.
 2. **REST flow**
    `Client` → `Authorization: Bearer <JWT>` → Express `requireAuth` → route → service → Prisma → Postgres. Domain errors are shaped `{ error: code, message, details? }` with appropriate HTTP status.
 3. **Evaluation flow**
    `evals/run.ts` mints an eval user (`POST /api/eval/token`), sends one or multi-turn conversations to `/api/chat`, parses the AI SDK UI stream, then independently fetches `GET /cart` + `GET /orders` and scores pass/fail/violations with `evals/lib/checks.ts`.
+
+## Data model
+
+PostgreSQL with Prisma 7 (`packages/db/prisma/schema.prisma`). All cart, order, preview and activity rows are owned by a `User`; API and MCP code always resolve the owner from the verified JWT, never from request arguments.
+
+```mermaid
+erDiagram
+    USER ||--o| CART : owns
+    USER ||--o{ ORDER : places
+    USER ||--o{ PREVIEW_CONFIRMATION : requests
+    USER ||--o{ ACTIVITY_LOG : has
+    CART ||--o{ CART_ITEM : contains
+    DISH ||--o{ CART_ITEM : ordered_as
+    RESTAURANT ||--o{ DISH : serves
+    RESTAURANT ||--o{ ORDER : receives
+    ORDER ||--o{ ORDER_EVENT : records
+
+    USER {
+        string id PK
+        string email UK "nullable, unique when present"
+        string password "bcrypt hash, null for eval users"
+        string name "optional"
+        string address "optional"
+        float lat "optional home location"
+        float lng "optional home location"
+        string city "dataset city name"
+        string diet "Diet enum"
+        string allergens "text array"
+        int budget "whole rupees, default 500"
+        boolean isEvalUser "true for eval/demo accounts"
+        datetime createdAt
+    }
+
+    RESTAURANT {
+        string id PK
+        string name
+        string cuisine "text array"
+        string city "indexed"
+        float lat
+        float lng
+        float rating
+        boolean isOpen "default true"
+        string description "untrusted data, shown as inert text"
+        string openHours "optional dataset value"
+        int priceBand "optional 1 to 4"
+    }
+
+    DISH {
+        string id PK
+        string restaurantId FK
+        string name
+        string cuisine
+        string diet "Diet enum, index"
+        boolean isJain "default false"
+        int spiceLevel "0 to 5"
+        string allergens "text array"
+        int price "INR whole rupees"
+        int prepTimeMin
+        float rating
+    }
+
+    CART {
+        string id PK
+        string userId FK "unique, one active cart per user"
+        datetime createdAt
+    }
+
+    CART_ITEM {
+        string id PK
+        string cartId FK
+        string dishId FK "unique with cartId, one line per dish"
+        int quantity "default 1"
+    }
+
+    ORDER {
+        string id PK
+        string userId FK
+        string restaurantId FK "nullable for multi-restaurant order"
+        string status "OrderStatus enum"
+        int total "INR whole rupees"
+        int etaMinutes
+        string confirmationId UK "nullable, unique preview link"
+        json items "snapshot of dishes, quantity and price"
+        datetime createdAt
+    }
+
+    ORDER_EVENT {
+        string id PK
+        string orderId FK
+        string status "OrderStatus enum"
+        datetime at
+    }
+
+    PREVIEW_CONFIRMATION {
+        string id PK
+        string userId FK
+        json cartSnapshot "items, prices, restaurants at preview time"
+        int total
+        int etaMinutes
+        datetime expiresAt
+        boolean used "default false"
+        datetime createdAt
+    }
+
+    ACTIVITY_LOG {
+        string id PK
+        string userId FK
+        string action "ActivityAction enum"
+        string source "REST, MCP or SYSTEM"
+        string title
+        string detail "optional, clipped"
+        json metadata "optional, no secrets"
+        datetime createdAt
+    }
+```
+
+**Relations and invariants**
+
+| Model | Purpose and key rules |
+|---|---|
+| `User` | Profile, city coordinates, diet, allergens, budget and `isEvalUser`. Email is optional and unique because eval/demo users have no password. |
+| `Restaurant` | Catalog entry with coordinates, rating, `isOpen`, optional hours/price band and untrusted description text. Indexed by `city`. |
+| `Dish` | Belongs to one restaurant. Stores base `diet`, `isJain`, spice level, allergen array, price in rupees, prep time and rating. Indexed by `restaurantId` and `diet`. |
+| `Cart` | One active cart per user (`userId` unique). Deleting a user cascades to carts. |
+| `CartItem` | One line per dish via `@@unique([cartId, dishId])`; re-adding a dish increments quantity. Deleting a cart cascades to items. |
+| `Order` | Stores totals, ETA, status, nullable `restaurantId` for multi-restaurant carts, a JSON `items` snapshot and a unique nullable `confirmationId`. Indexed by user and restaurant. |
+| `OrderEvent` | Immutable status timeline for tracking; cascades with its order. |
+| `PreviewConfirmation` | Short-lived quote bound to a user and `cartSnapshot`. `place_order` requires unused, unexpired confirmation and matching cart snapshot. |
+| `ActivityLog` | User-scoped audit entry with action, source, title, detail and optional metadata. Indexed by `[userId, createdAt]` and `action`. |
+
+Enums:
+- `Diet`: `VEG`, `JAIN`, `VEGAN`, `EGGETARIAN`, `NONVEG`.
+- `OrderStatus`: `PLACED`, `ACCEPTED`, `PREPARING`, `OUT_FOR_DELIVERY`, `DELIVERED`, `CANCELLED`.
+- `ActivityAction`: `ACCOUNT_CREATED`, `LOGIN`, `PROFILE_UPDATED`, `CART_ITEM_ADDED`, `CART_ITEM_UPDATED`, `CART_ITEM_REMOVED`, `CART_CLEARED`, `ORDER_PLACED`, `ORDER_STATUS_CHANGED`, `ORDER_CANCELLED`, `GUARDRAIL_BLOCKED`.
+- `ActivitySource`: `REST`, `MCP`, `SYSTEM`.
+
+Key storage choices:
+- Prices and budgets are integer rupees, not floating point.
+- Order items are copied into `Order.items` so later menu or price changes cannot alter historical orders.
+- Cart and order mutations serialize per user with a row lock on `User` inside interactive transactions; confirmation claiming is atomic and single-use.
+- The database schema is versioned in `packages/db/prisma/migrations/`; `packages/db/src/seed.ts` loads 120 restaurants and 3,000 dishes from `data/`.
 
 ## Auth flow
 ```mermaid
@@ -187,6 +328,26 @@ sequenceDiagram
 ## ETA model
 
 `etaMinutes = round(prepTimeMin) + round((haversineKm(restaurant, user) / AVG_SPEED_KMH) * 60)` with `AVG_SPEED_KMH = 20` (`apps/api/src/lib/eta.ts`, `env.ts`). Search listings use the minimum prep time among matching dishes; preview/order uses the slowest dish per restaurant and the max across restaurants (multi-restaurant carts).
+
+## Trade-offs
+
+| Decision | Why we chose it | Cost / limitation |
+|---|---|---|
+| Separate long-running Express API instead of Next.js serverless routes | Express 5 hosts the stateless Streamable HTTP MCP endpoint and a single shared service layer for REST and MCP. Render keeps the process alive, which the in-process order simulator needs. | Two deployments to configure and keep in sync; Render free tier sleeps and cold starts; the API is one instance, so it cannot be horizontally scaled without moving timers and rate limits to shared infrastructure. |
+| Shared service layer for REST and MCP guardrails | Diet, allergen, budget, closed-restaurant, confirmation and ownership checks cannot be bypassed by calling MCP directly or by prompting the model. | Every rule needs a service-level test; tool responses and REST errors must stay aligned; more server work per request than trusting the model. |
+| Stateless MCP with per-request user-bound server | No MCP session state to leak or persist; each tool call is scoped by the bearer JWT; external clients such as Claude Desktop, Cursor and Inspector work with the same endpoint. | Every request authenticates and constructs a server; no long-lived MCP subscriptions or server-pushed events; `GET` and `DELETE /mcp` return `405`. |
+| JWT in localStorage instead of server sessions or cookies | One bearer token works across the web app, REST and external MCP clients; no session store; expired tokens are cleared client-side and sign-out remounts the workspace. | LocalStorage tokens are readable by JavaScript if XSS occurs; no refresh token, rotation or server-side revocation; expiry forces sign-in again; CORS origin must be configured. |
+| JWT secret and eval token gate kept optional and narrow | `/api/eval/token` is directly callable by graders without a custom header; the endpoint creates only profile-only eval users, is rate-limited and optionally gated by `EVAL_TOKEN_SECRET`. | Leaving the secret empty allows anyone to mint eval users at the rate limit; production should gate it; `isEvalUser` limits what those accounts represent but does not make the endpoint private. |
+| Preview then place with short-lived, single-use confirmation | `place_order` never succeeds from model text alone; confirmation IDs expire, are bound to the user, match the cart snapshot and are atomically claimed. | Extra round trip and UX confirmation step; cart changes invalidate previews; stale preview retry requires a new preview; 5-minute TTL is a compromise between safety and slow users. |
+| Multi-restaurant cart stored as one order | Users can mix dishes across kitchens in one chat flow; order lines carry restaurant snapshots and `Order.restaurantId` stays null for multi-restaurant orders. | Simpler single-restaurant foreign key is lost; ETA is max across kitchens; UI must show multiple restaurants; per-restaurant split orders and cancellation semantics are not modelled. |
+| Per-user row lock and interactive transactions | `SELECT ... FOR UPDATE` on `User` serializes cart updates, quantity edits, previews and placement for one user, preventing budget and quantity races. | Higher lock wait and transaction timeout under concurrent requests; per-user only, not a global lock; long transactions can fail with `maxWait`/`timeout` settings. |
+| In-process rate limits and simulator | No Redis, cron worker or queue needed for a hackathon demo; timers resume pending orders after a restart. | Limits reset on restart and are per process; timers pause on free-tier sleep; multiple instances would duplicate timers; production needs Redis or a durable queue. |
+| Deterministic chat scope guard plus compact system prompt | Off-topic, injection, secret and abuse checks run before the model, saving tokens and giving predictable localized replies; high-risk rules stay in server code. | Heuristic checks can miss novel phrasing and need maintenance; borderline messages still rely on the model prompt; a separate moderation model would add latency, cost and another provider. |
+| Server-side conversation trimming instead of a saved summary | Client and server keep at most 12 messages / 48k characters and strip older tool payloads; prevents model context and request body overflow without a new conversation table. | Earlier conversation detail is dropped; users may need to restate constraints; tool results from older turns disappear from model context, so the model must call tools again. |
+| Server-only `API_URL` passed as a prop | No `NEXT_PUBLIC_*` browser-exposed config; browser and `/api/chat` use the same configured API base, and Vercel does not need a public env variable. | Pages are prerendered with the build-time value, so changing `API_URL` requires a redeploy; `CORS_ORIGIN` on Render must still allow the Vercel origin. |
+| Browser Web Speech API for voice and playback | No audio leaves the device, no transcription bill and no API key; wake word, command capture and read-aloud stay in the browser. | Best support is Chrome/Edge; Indian English voices depend on installed system voices; recognition accuracy varies with accent and background noise; hidden tabs pause. |
+| Open-Meteo weather suggestions with time-slot fallback | Small optional client fetch using rounded saved-city coordinates; no weather API key; failure or pleasant weather leaves time-of-day chips. | Depends on a third-party network request and browser geolocation coordinates; third-party availability or rate limits degrade to time-only suggestions; weather is current conditions, not forecast. |
+| Prisma 7 with PostgreSQL driver adapter and Supabase session pooler | Typed schema, migrations and transactional Prisma client work on Render with IPv4 reachable pooler host. | Requires `uselibpqcompat=true` and SSL on Supabase; migrations and seed resets are destructive; Prisma client generation adds build steps. |
 
 ## Deployment topology
 
