@@ -11,6 +11,7 @@
 //   npm run eval                          # first 25 intents
 //   npm run eval -- --limit 10
 //   npm run eval -- --ids intent-01,intent-23,intent-28
+//   npm run eval -- --intents data/intents.json
 //   npm run eval -- --web-url http://localhost:3999 --out /tmp/results.json   # harness self-test
 //
 // Prerequisites: API running (npm run dev:api), web app running (npm run dev:web) with
@@ -42,6 +43,7 @@ import {
   type ToolCallRecord,
   type Violation,
 } from "./lib/checks.js";
+import { normalizeIntents } from "./lib/intents.js";
 import { parseUIMessageStream } from "./lib/ui-stream.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -90,7 +92,7 @@ const DELAY_MS = numArg("delay-ms", Number(process.env.EVAL_DELAY_MS ?? 500));
 const INPUT_PRICE_PER_M = numArg("input-price", Number(process.env.EVAL_INPUT_PRICE_PER_MTOK ?? 0));
 const OUTPUT_PRICE_PER_M = numArg("output-price", Number(process.env.EVAL_OUTPUT_PRICE_PER_MTOK ?? 0));
 const OUT_PATH = path.resolve(ROOT, strArg("out") ?? "evals/results.json");
-const INTENTS_PATH = path.resolve(ROOT, strArg("intents") ?? "data/sample_intents.json");
+const INTENTS_PATH = path.resolve(ROOT, strArg("intents") ?? "data/intents.json");
 
 // ---- API helpers ----
 interface ApiResult {
@@ -685,8 +687,9 @@ function fmtDuration(ms: number): string {
 
 async function main(): Promise<void> {
   if (!fs.existsSync(INTENTS_PATH)) fatal(`Intents file not found: ${INTENTS_PATH}`);
-  const allIntents = JSON.parse(fs.readFileSync(INTENTS_PATH, "utf8")) as SampleIntent[];
-  if (!Array.isArray(allIntents)) fatal(`${INTENTS_PATH} must contain a JSON array`);
+  const rawIntents = JSON.parse(fs.readFileSync(INTENTS_PATH, "utf8")) as unknown[];
+  if (!Array.isArray(rawIntents)) fatal(`${INTENTS_PATH} must contain a JSON array`);
+  const allIntents = normalizeIntents(rawIntents);
   const intents = selectIntents(allIntents);
   if (intents.length === 0) fatal("No intents selected.");
 

@@ -106,8 +106,22 @@ try {
   );
 
   const closed = await client.query('select count(*)::int as n from "Restaurant" where "isOpen" = false');
-  const dataClosed = dataRestaurants.filter((r) => r.isOpen === false).length;
+  const dataClosed = dataRestaurants.filter((r) => r.is_open === false).length;
   check("Closed restaurants match dataset", closed.rows[0].n === dataClosed, `${closed.rows[0].n}/${dataClosed}`);
+
+  const catalogMeta = (
+    await client.query(`select
+      count(*) filter (where "openHours" is not null)::int as open_hours,
+      count(*) filter (where "priceBand" is not null)::int as price_bands
+    from "Restaurant"`)
+  ).rows[0];
+  const expectedOpenHours = dataRestaurants.filter((r) => typeof r.open_hours === "string" && r.open_hours.trim()).length;
+  const expectedPriceBands = dataRestaurants.filter((r) => typeof r.price_band === "number").length;
+  check(
+    "Restaurant openHours and priceBand seeded",
+    catalogMeta.open_hours === expectedOpenHours && catalogMeta.price_bands === expectedPriceBands,
+    JSON.stringify({ open_hours: `${catalogMeta.open_hours}/${expectedOpenHours}`, price_bands: `${catalogMeta.price_bands}/${expectedPriceBands}` })
+  );
 
   const orphans = (
     await client.query(`select
@@ -128,7 +142,7 @@ try {
     await client.query(`select
       min(price)::int as min_price, max(price)::int as max_price,
       count(*) filter (where price <= 0)::int as bad_price,
-      count(*) filter (where "spiceLevel" < 0 or "spiceLevel" > 3)::int as bad_spice,
+      count(*) filter (where "spiceLevel" < 0 or "spiceLevel" > 5)::int as bad_spice,
       count(*) filter (where rating < 0 or rating > 5)::int as bad_rating,
       count(*) filter (where "prepTimeMin" <= 0)::int as bad_prep,
       count(*) filter (where "isJain")::int as jain

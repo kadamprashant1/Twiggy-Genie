@@ -76,6 +76,8 @@ model Restaurant {
   rating      Float
   isOpen      Boolean   @default(true)
   description String? // untrusted data — may contain prompt-injection text
+  openHours   String? // dataset open_hours, e.g. "10:00-23:00"
+  priceBand   Int? // dataset price_band (1-4)
   dishes      Dish[]
   orders      Order[]
 
@@ -90,7 +92,7 @@ model Dish {
   cuisine      String
   diet         Diet // base diet class the dish is safe for: VEG / EGGETARIAN / NONVEG (JAIN if jain-only)
   isJain       Boolean    @default(false)
-  spiceLevel   Int // 0-3
+  spiceLevel   Int // 0-5 (dataset spice_level)
   allergens    String[] // e.g. ["peanut", "dairy"]
   price        Int // INR, whole rupees
   prepTimeMin  Int

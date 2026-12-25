@@ -30,6 +30,8 @@ export interface RestaurantDto {
   rating: number;
   isOpen: boolean;
   description: string | null;
+  openHours: string | null;
+  priceBand: number | null;
   etaMinutes?: number;
   minPrice?: number | null;
 }
@@ -62,6 +64,8 @@ export function toRestaurantDto(r: Restaurant): RestaurantDto {
     rating: r.rating,
     isOpen: r.isOpen,
     description: r.description,
+    openHours: r.openHours,
+    priceBand: r.priceBand,
   };
 }
 

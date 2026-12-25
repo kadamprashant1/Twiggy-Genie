@@ -110,7 +110,7 @@ async function loadFixtures() {
     orderBy: { price: "asc" },
   });
   if (!peanutVeg || !nonVeg || !safeVeg) {
-    throw new Error("Could not find required fixture dishes in Mumbai. Did you run npm run data:generate && npm run db:seed?");
+    throw new Error("Could not find required fixture dishes in Mumbai. Did you run npm run db:seed?");
   }
 
   // Second open Mumbai restaurant (different from safeVeg's) with a safe VEG dish.

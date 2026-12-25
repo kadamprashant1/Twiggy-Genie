@@ -18,12 +18,6 @@ const CITY_NAMES = [
   "Pune",
   "Hyderabad",
   "Chennai",
-  "Kolkata",
-  "Gurgaon",
-  "Gurugram",
-  "Noida",
-  "Ahmedabad",
-  "Jaipur",
 ];
 const REPEAT_REQUEST =
   /\b(where\s+(?:are|is)\s+(?:the\s+)?(?:dishes|cards|menu|options)|show\s+(?:me\s+)?(?:the\s+)?(?:dishes|cards|menu|options)\s+again|see\s+(?:the\s+)?dishes)\b/i;

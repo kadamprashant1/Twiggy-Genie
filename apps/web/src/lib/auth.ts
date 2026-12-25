@@ -15,15 +15,11 @@ export type AuthUser = {
 
 export const CITY_OPTIONS = [
   "Mumbai",
-  "Delhi",
   "Bengaluru",
+  "Delhi",
   "Hyderabad",
   "Chennai",
-  "Kolkata",
   "Pune",
-  "Ahmedabad",
-  "Jaipur",
-  "Lucknow",
 ] as const;
 
 export const DIET_LABELS: Record<AuthUser["diet"], string> = {

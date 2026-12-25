@@ -135,8 +135,8 @@ async function main() {
   // 4. User B isolation
   const b = await signup({ name: "Bilal Khan", city: "Delhi", diet: "nonveg", allergens: [], budget: 1200 });
   const tokenB = b.data.token;
-  const updateB = await req("PATCH", "/api/me", tokenB, { budget: 1500, city: "Jaipur" });
-  check("user B can update own profile", updateB.status === 200 && updateB.data.budget === 1500 && updateB.data.city === "Jaipur", `${updateB.status}`);
+  const updateB = await req("PATCH", "/api/me", tokenB, { budget: 1500, city: "Chennai" });
+  check("user B can update own profile", updateB.status === 200 && updateB.data.budget === 1500 && updateB.data.city === "Chennai", `${updateB.status}`);
   const meA2 = await req("GET", "/api/me", tokenA2);
   check("user B's profile change does not affect user A", meA2.data.city === "Pune" && meA2.data.budget === 900, JSON.stringify(meA2.data));
   const activityB = await req("GET", "/activity", tokenB);

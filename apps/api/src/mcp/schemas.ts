@@ -38,6 +38,8 @@ export const restaurantSearchResultSchema = z.object({
   rating: z.number(),
   isOpen: z.boolean(),
   description: z.string().nullable(),
+  openHours: z.string().nullable(),
+  priceBand: z.number().int().nullable(),
   etaMinutes: z.number(),
   minPrice: z.number().nullable(),
   dishCount: z.number().int(),
@@ -54,6 +56,8 @@ export const menuSchema = z.object({
   rating: z.number(),
   isOpen: z.boolean(),
   description: z.string().nullable(),
+  openHours: z.string().nullable(),
+  priceBand: z.number().int().nullable(),
   dishes: z.array(dishSchema),
 });
 

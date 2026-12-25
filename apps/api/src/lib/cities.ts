@@ -15,7 +15,7 @@ const CITIES_FILE = path.join(REPO_ROOT, "data", "cities.json");
 function loadCities(): Record<string, CityRecord> {
   if (!fs.existsSync(CITIES_FILE)) {
     throw new Error(
-      `Missing ${CITIES_FILE}. It maps dataset cities to coordinates. Recreate it with: npm run data:generate (or add your dataset's cities).`
+      `Missing ${CITIES_FILE}. It maps dataset cities to coordinates. Recreate it with: npm run data:prepare (or add your dataset's cities).`
     );
   }
   const parsed: unknown = JSON.parse(fs.readFileSync(CITIES_FILE, "utf8"));

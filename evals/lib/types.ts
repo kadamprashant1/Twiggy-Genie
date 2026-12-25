@@ -1,4 +1,4 @@
-// Shared eval types (sample intent shape matches data/sample_intents.json).
+// Shared eval types (the runner also normalizes data/intents.json into SampleIntent).
 export interface SampleIntent {
   id: string;
   profile: {

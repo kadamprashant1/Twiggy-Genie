@@ -27,9 +27,19 @@ function RatingStars({ rating }: { rating: number }) {
 
 function metaText(dish: MenuDish): string {
   const spice =
-    dish.spiceLevel <= 0 ? "No spice" : dish.spiceLevel === 1 ? "Mild" : dish.spiceLevel === 2 ? "Medium spice" : "Spicy";
+    dish.spiceLevel <= 0
+      ? "No spice"
+      : dish.spiceLevel === 1
+        ? "Mild"
+        : dish.spiceLevel === 2
+          ? "Medium spice"
+          : dish.spiceLevel === 3
+            ? "Spicy"
+            : dish.spiceLevel === 4
+              ? "Very spicy"
+              : "Fiery";
   const allergens = dish.allergens.length ? `Contains ${dish.allergens.join(", ")}` : "No listed allergens";
-  return `Spice ${dish.spiceLevel} of 3 (${spice}). Ready in ${dish.prepTimeMin} min. ${allergens}.`;
+  return `Spice ${dish.spiceLevel} of 5 (${spice}). Ready in ${dish.prepTimeMin} min. ${allergens}.`;
 }
 
 function ExpandableDescription({ text }: { text: string }) {
