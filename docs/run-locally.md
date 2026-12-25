@@ -28,11 +28,10 @@ Create `apps/web/.env.local` (this file is gitignored):
 ```env
 API_URL="http://localhost:3001"
 NEXT_PUBLIC_API_URL="http://localhost:3001"
-OPENROUTER_API_KEY="sk-or-v1-your-key-here"
-OPENROUTER_MODEL="google/gemini-2.5-flash"
+GOOGLE_GENERATIVE_AI_API_KEY="your-google-ai-studio-key"
 ```
 
-Get an OpenRouter key at <https://openrouter.ai/keys>. `OPENROUTER_MODEL` must be a model that supports tools/function calling; filter at <https://openrouter.ai/models?supported_parameters=tools>. Without `OPENROUTER_API_KEY`, the site still loads, the cart and MCP endpoints work, but chat replies with the "No LLM provider configured" error.
+Get a Gemini key at <https://aistudio.google.com/apikey>. Gemini is the primary LLM for chat and MCP tool calling (default model `gemini-3.5-flash-lite`; override with `GEMINI_CHAT_MODEL`); voice input uses the browser Web Speech API and needs no API key. `OPENROUTER_API_KEY` with `OPENROUTER_MODEL` is only a fallback used when `GOOGLE_GENERATIVE_AI_API_KEY` is empty. Without either key, the site still loads and the cart/MCP endpoints work, but chat replies with the "No LLM provider configured" error.
 
 Quick way to create the file from PowerShell (edit the key first):
 
@@ -40,8 +39,7 @@ Quick way to create the file from PowerShell (edit the key first):
 @'
 API_URL="http://localhost:3001"
 NEXT_PUBLIC_API_URL="http://localhost:3001"
-OPENROUTER_API_KEY="replace-with-your-openrouter-key"
-OPENROUTER_MODEL="google/gemini-2.5-flash"
+GOOGLE_GENERATIVE_AI_API_KEY="replace-with-your-google-ai-key"
 '@ | Set-Content -Encoding utf8 "apps\web\.env.local"
 ```
 

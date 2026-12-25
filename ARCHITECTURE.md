@@ -200,6 +200,6 @@ sequenceDiagram
 | DB | `packages/db/prisma/schema.prisma`, `packages/db/prisma/migrations/` |
 | Web agent | `apps/web/src/app/api/chat/route.ts`, `apps/web/src/components/{ChatApp,AuthScreen,ProfileDialog,CartPanel,ActivityPanel,MenuCards,MenuFallback,Markdown,CookingLoader,DishThumbnail}.tsx`, `apps/web/src/lib/{auth,chat-menu}.ts` |
 | Activity log | `apps/api/src/services/activity.ts`, `apps/api/src/routes/activity.ts`, `apps/api/src/mcp/server.ts` (`get_activity_log`), `apps/web/src/components/ActivityPanel.tsx` |
-| Evals | `evals/run.ts`, `evals/lib/{checks,ui-stream,types}.ts`, `evals/checks.test.ts`, `data/sample_intents.json` |
+| Evals | `evals/run.ts`, `evals/lib/{checks,ui-stream,types,intents}.ts`, `evals/checks.test.ts`, `data/intents.json` |
 | Account/profile endpoints | `POST /api/auth/signup`, `POST /api/auth/login`, `GET /api/me`, `PATCH /api/me` (strict profile fields; cart-conflict check; activity log `PROFILE_UPDATED`) | `apps/api/src/routes/auth.ts`, `apps/api/src/services/auth.ts` |
 | Tests/scripts | `scripts/{smoke-test,mcp-smoke-test,activity-smoke-test,auth-smoke-test,verify-mcp,check-db,reset-test-data}.mjs` |
